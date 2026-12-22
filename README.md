@@ -45,9 +45,9 @@ update. Widening them widens every consumer role with them.
 
 | Secret | Read by |
 | --- | --- |
-| `AUTOMATION_APP_CLIENT_ID` | `_release-please.yml` |
-| `AUTOMATION_APP_PRIVATE_KEY` | `_release-please.yml` |
-| `SONAR_TOKEN` | `_sonarcloud.yml` |
+| `AUTOMATION_APP_CLIENT_ID` | `release-please.yml` |
+| `AUTOMATION_APP_PRIVATE_KEY` | `release-please.yml` |
+| `SONAR_TOKEN` | `sonarcloud.yml` |
 
 The `tomborglum-workflows-bot` GitHub App has to be installed on this repository: releases
 are cut as it, and the `version-tags` ruleset names it as its only bypass actor, so no
