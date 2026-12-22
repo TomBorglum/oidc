@@ -59,12 +59,14 @@ further mechanics:
 | Release App | `oidc-bot`, App ID `6342757`, registered for `TomBorglum/oidc` and installed on it alone | `version-tags` needs a bypass actor that exists on the repository. The interview chose to share `tomborglum-workflows-bot` to avoid a second key; a dedicated App is better, because `oidc` is the trust anchor rather than an ordinary repository. The maintenance role trusts `refs/heads/main` of `oidc` and holds `iam:UpdateAssumeRolePolicy` on every `gha-*-release` role, so write access to that branch is the power to repoint any consumer's trust policy. One key authorised on both `workflows`, whose releases define what consumers trust, and `oidc`, which decides who is trusted, would reach both halves of the boundary at once. `require_extra_approval_for_unattributed_changes` is what keeps an App-authored change from merging on the status checks alone, and it is a single setting. The App carries Contents, Pull requests and Issues read/write, the last for the `autorelease:*` labels |
 | Drift detection | The daily reconcile diffs each role's live assume-role policy against the stack's `TrustedWorkflowRefs` and fails the run on a mismatch, reporting and never correcting | Free forever, reusing a schedule and credential that already exist. CloudTrail's free management events are the 90-day Event history, not an event source; durable delivery to EventBridge needs a trail, a trail needs an S3 bucket, and S3 Standard has no perpetual free tier. Correcting silently would erase the evidence of what changed |
 | Operator identity | An AWS Organization with an organization instance of IAM Identity Center, a dedicated member account for this plan's objects, and a permission set scoped to provisioning. No IAM user is created and no access key is issued | IAM's guidance is that human users federate for temporary credentials and that IAM users are for cases federation does not cover. The workstation holds `iam:CreateRole` and `iam:PutRolePolicy` by design, so it is the most privileged identity in the system and the one least suited to a static key. Organizations and Identity Center carry no charge |
+| Shell validation | SonarCloud's Shell analyzer alone; no `shellcheck` pin | It analyses Bash and POSIX Shell, is not Enterprise-gated, and `sonar.sources=.` already reaches `bin/`. No other repository in this ecosystem pins `shellcheck`, `workflows` included, which carries more shell than this one will. The trade accepted: Sonar's shell rules are fewer and less idiom-specific than ShellCheck's |
+| Schema validation | `check-jsonschema` in CI for both the schema and its instances, and a `# yaml-language-server: $schema=` modeline in each `target.yaml` | A schema that is not a valid schema accepts anything, so the metaschema check is what makes the instance check mean something. The modeline is how `workflows` gives `.github/fixtures/docker-hub-publish.yml` completion, and it reaches any editor driving `yaml-language-server` rather than Zed alone |
 | Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
 mirroring `/home/tombo/projects/workflows`; `aws/baseline.yaml` and `aws/role.yaml` as template names,
 `bin/provision` and `bin/teardown` as command names, `TrustedWorkflowRefs` as the trust parameter
-name, `cfn-lint` and `shellcheck` from conda-forge as the validators, mirroring how `workflows` pins
+name, `cfn-lint` from conda-forge as the template validator, mirroring how `workflows` pins
 `check-jsonschema`.
 
 ## Approach
@@ -119,9 +121,13 @@ prefix over a list, so the caller composes them, and a ref string contains no co
 ### What a target profile declares
 
 `targets/dockerhub/target.yaml`, validated against `schema/target.json` by `check-jsonschema`, the
-same validator and the same pattern `workflows` already uses for its config file:
+same validator and the same pattern `workflows` already uses for its config file. The modeline is
+part of the file, not decoration: it is what gives an editor driving `yaml-language-server`
+completion against the schema, and a profile authored without it validates in CI while editing
+blind.
 
 ```yaml
+# yaml-language-server: $schema=../../schema/target.json
 workflow-repository: TomBorglum/workflows
 workflow-path: .github/workflows/docker-hub-publish.yml
 sub-context: 'ref:refs/tags/v*'
@@ -278,7 +284,7 @@ In `TomBorglum/oidc`, created by Phase 1:
 | `bin/provision`, `bin/teardown` | The workstation commands |
 | `.github/workflows/maintain-trust.yml` | Release-triggered and scheduled stack updates, and the drift diff |
 | `test/fixture-*` | Rendered artefacts the `--dry-run` output is diffed against |
-| `pixi.toml`, `.envrc` | `cfn-lint`, `shellcheck` and `check-jsonschema` pinned exactly, `use pixi 0.86.0` |
+| `pixi.toml`, `.envrc` | `cfn-lint` and `check-jsonschema` pinned exactly, `use pixi 0.86.0` |
 | `.github/workflows/release-please.yml`, `sonarcloud.yml`, `test.yml`, `.github/dependabot.yml`, `release-please-config.json`, `.release-please-manifest.json`, `sonar-project.properties` | Copied from `TomBorglum/workflows` and adjusted for `TomBorglum_oidc`. The `_` prefix is dropped: it distinguishes an internal workflow from a reusable one in a repository that publishes both, and every workflow here executes |
 | `.github/workflows/update-pixi-dependencies.yml`, `update-direnv-dependencies.yml` | Scheduled callers of the reusable updaters in `TomBorglum/workflows`, which cover the two ecosystems Dependabot has none for. Every input left at its default; both pass `AUTOMATION_APP_CLIENT_ID` and `AUTOMATION_APP_PRIVATE_KEY` |
 
@@ -316,8 +322,9 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
    `["main-protection","released-versions","version-tags"]`. Unchanged tree: `404`, as above.
 3. `pixi run cfn-lint aws/baseline.yaml aws/role.yaml` exits 0 with no finding.
    Unchanged tree: `cfn-lint not found`, and neither file exists.
-4. `pixi run shellcheck bin/provision bin/teardown targets/*/post-provision` exits 0.
-   Unchanged tree: `shellcheck not found`.
+4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
+   a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
+   Unchanged tree: `FileNotFoundError: [Errno 2] No such file or directory: 'schema/target.json'`.
 5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
    Unchanged tree: no such files.
 6. `grep -ciE 'docker[ -]?hub|dockerhub' aws/role.yaml aws/baseline.yaml
@@ -365,8 +372,9 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Notes: **Stopped at the thin-phase check: 13 changed files, plan excluded, against a cap of ten. The user then directed that the phase ship as one pull request, so the split below was declined and the work committed at 13 files.** Round trips: 0. Proposed narrower boundary, declined: split this phase in three, each independently shippable and each inside the cap. **1a Toolchain and gates** (7 files) — `.envrc`, `.gitignore`, `pixi.toml`, `pixi.lock`, `.github/workflows/test.yml`, `.github/workflows/sonarcloud.yml`, `sonar-project.properties`. Deliverable: the repository has its validators pinned and both checks `main-protection` requires report, so any pull request can merge. **1b Release automation** (4 files) — `.github/workflows/release-please.yml`, `release-please-config.json`, `.release-please-manifest.json`, `.github/dependabot.yml`, plus creating the `version-tags` ruleset. Deliverable: a merge to `main` cuts a release and dependencies are updated. **1c Account baseline** (2 files) — `aws/baseline.yaml`, `README.md`. Deliverable: the OIDC provider, the CloudFormation service role and the maintenance role deploy from a released template. A two-way split does not fit: toolchain plus release automation is 11 files, and pairing release automation with the AWS baseline groups unrelated work. Verification 3 and 8 move to 1c, Verification 1 and 2 to 1b; 1a carries none of the four and is judged by its own checks reporting.
   Verified before the stop, by this session: Verification 1 prints `TomBorglum/oidc`; Verification 3, run as `pixi run cfn-lint aws/baseline.yaml` because `aws/role.yaml` is Phase 3's, exits 0 with no finding; Verification 8 prints `0`. Verification 2 prints `["main-protection","released-versions","version-tags"]`. All four pass.
   All three rulesets applied, matching `TomBorglum/workflows` except `version-tags`' bypass actor, which is `oidc-bot` (`6342757`) rather than `tomborglum-workflows-bot` (`5286825`). A PAT cannot read a privately listed App's id (`GET /apps/oidc-bot` is `404`) or change an installation (`user/installations` is `403`), so both came from the user. `oidc-bot` carries Contents, Pull requests and Issues read/write, which release-please needs for the `autorelease:*` labels. `TomBorglum_oidc` also needs onboarding on SonarCloud, because `main-protection` requires the `SonarCloud Code Analysis` check with no bypass actors.
-  Carried from the implementation, none of it settled by the plan: `release-please.yml` drops the source file's major and minor moving-tag steps and its bot-identity step, since `oidc` publishes no reusable workflow and nothing pins it by a moving tag; the service role's trust policy carries no `aws:SourceAccount` condition, because a stack's service role is always in the stack's own account and a condition on a key CloudFormation may not supply would deny every operation; `cfn-lint` is pinned `==1.64.0`, `shellcheck` `==0.11.0`, `check-jsonschema` `==0.40.0`. Two permission-surface questions are deferred to the phase that meets them: an `IMPORT` change set may need `iam:GetRolePolicy` and `iam:ListRolePolicies` on the service role if CloudFormation reads the imported role's inline policy, which is Phase 3's to settle; and the maintenance role already carries the `iam:GetRole` that Phase 7's Scope says Phase 7 adds, so that clause of Phase 7 is already satisfied.
-  Added at the gate, on the user's instruction: `update-pixi-dependencies.yml` and `update-direnv-dependencies.yml`, scheduled Monday and Tuesday so their pull requests do not open together, both calling `TomBorglum/workflows` at `b1fc1cea3e9a178c4920991f22a661d8238d7d86` (`v2.1.1`, confirmed still newest). Without them nothing moved `cfn-lint ==1.64.0`, `shellcheck ==0.11.0`, `check-jsonschema ==0.40.0` or `use pixi 0.86.0`, and `pixi.toml`'s comment named an updater the repository did not call. This takes the phase to 15 changed files, plan excluded; Decision "Phase 1 breadth" records the 13 the user ruled on.
+  Carried from the implementation, none of it settled by the plan: `release-please.yml` drops the source file's major and minor moving-tag steps and its bot-identity step, since `oidc` publishes no reusable workflow and nothing pins it by a moving tag; the service role's trust policy carries no `aws:SourceAccount` condition, because a stack's service role is always in the stack's own account and a condition on a key CloudFormation may not supply would deny every operation; `cfn-lint` is pinned `==1.64.0` and `check-jsonschema` `==0.40.0`. Two permission-surface questions are deferred to the phase that meets them: an `IMPORT` change set may need `iam:GetRolePolicy` and `iam:ListRolePolicies` on the service role if CloudFormation reads the imported role's inline policy, which is Phase 3's to settle; and the maintenance role already carries the `iam:GetRole` that Phase 7's Scope says Phase 7 adds, so that clause of Phase 7 is already satisfied.
+  Added at the gate, on the user's instruction: `update-pixi-dependencies.yml` and `update-direnv-dependencies.yml`, scheduled Monday and Tuesday so their pull requests do not open together, both calling `TomBorglum/workflows` at `b1fc1cea3e9a178c4920991f22a661d8238d7d86` (`v2.1.1`, confirmed still newest). Without them nothing moved `cfn-lint ==1.64.0`, `check-jsonschema ==0.40.0` or `use pixi 0.86.0`, and `pixi.toml`'s comment named an updater the repository did not call. This takes the phase to 15 changed files, plan excluded; Decision "Phase 1 breadth" records the 13 the user ruled on.
+  Dropped at the gate, on the user's instruction: the `shellcheck ==0.11.0` pin, and `pixi.lock` re-locked with `pixi lock`. SonarCloud's Shell analyzer covers Bash and POSIX Shell and is not Enterprise-gated, confirmed against its language documentation, and no other repository in this ecosystem pins `shellcheck`. Verification 4 was the `shellcheck` step and now carries `check-jsonschema --check-metaschema`, which keeps the numbering and every `Covered by Verification …` citation valid; `check-jsonschema ==0.40.0` was already pinned, so nothing was added for it here. The CI job that runs it belongs to Phase 3, which is the first phase where `schema/target.json` exists. `pixi run cfn-lint aws/baseline.yaml` and `pixi run check-jsonschema --version` both exit 0 against the re-locked environment.
   Renamed at the gate, on the user's instruction: the three workflows lose the `_` prefix the copies carried. It marks an internal workflow in a repository that publishes reusable ones too, which `oidc` does not. No status check context changes, because `main-protection` requires the job `name:` `Tests pass` and SonarCloud's own `SonarCloud Code Analysis`, neither derived from a filename.
 
 ### Phase 2 — Account and operator identity
@@ -399,7 +407,7 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-3
 - PR: —
-- Scope: `aws/role.yaml`, `schema/target.json`, `bin/provision` steps 1 to 6, `bin/teardown`, and the `test/fixture-*` files for the trust and inline policies. Covered by Verification 3, 4, 5, 6, 7.
+- Scope: `aws/role.yaml`, `schema/target.json` carrying `"$schema": "https://json-schema.org/draft/2020-12/schema"`, `bin/provision` steps 1 to 6, `bin/teardown`, and the `test/fixture-*` files for the trust and inline policies. Adds a `Schemas` job to `.github/workflows/test.yml` running Verification 4, and extends `tests-pass`'s `needs:` and its env assertions to it — a job left out of `needs` reports its own context but does not gate the merge, since `Tests pass` is the only context `main-protection` requires. Covered by Verification 3, 4, 5, 6, 7.
 - Notes: —
 
 ### Phase 4 — Docker Hub target
@@ -411,7 +419,7 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-4
 - PR: —
-- Scope: `targets/dockerhub/` entire — `target.yaml`, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 10 and their fixtures. Covered by Verification 4, 5, 6, 7.
+- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 10 and their fixtures. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7.
 - Notes: —
 
 ### Phase 5 — Trust maintenance

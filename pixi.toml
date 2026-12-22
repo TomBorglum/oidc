@@ -11,5 +11,4 @@ platforms = ["linux-64"]
 # Exact, matching update-pixi-dependencies.yml's default `exact-version` strategy, so the
 # upgrade pull request states exactly what moved.
 cfn-lint = "==1.64.0"
-shellcheck = "==0.11.0"
 check-jsonschema = "==0.40.0"
