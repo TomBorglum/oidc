@@ -46,8 +46,8 @@ update. Widening them widens every consumer role with them.
 
 | Secret | Read by |
 | --- | --- |
-| `AUTOMATION_APP_CLIENT_ID` | `release-please.yml` |
-| `AUTOMATION_APP_PRIVATE_KEY` | `release-please.yml` |
+| `AUTOMATION_APP_CLIENT_ID` | `release-please.yml`, `update-pixi-dependencies.yml`, `update-direnv-dependencies.yml` |
+| `AUTOMATION_APP_PRIVATE_KEY` | `release-please.yml`, `update-pixi-dependencies.yml`, `update-direnv-dependencies.yml` |
 | `SONAR_TOKEN` | `sonarcloud.yml` |
 
 The `oidc-bot` GitHub App (App ID `6342757`) has to be installed on this repository:
