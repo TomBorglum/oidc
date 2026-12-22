@@ -1,0 +1,41 @@
+name: Release Please
+
+# Authenticates as the tomborglum-workflows-bot GitHub App, never with GITHUB_TOKEN: an
+# event created with GITHUB_TOKEN triggers no further workflow run, so the release pull
+# request would never run the required SonarCloud gate and could never satisfy
+# main-protection.
+#
+# The App is installed on TomBorglum/workflows and on this repository, and nowhere else,
+# so a leaked private key reaches those two. It needs Contents: read/write (branch, tag,
+# release), Pull requests: read/write and Issues: read/write (the autorelease:* labels),
+# and two repository secrets: AUTOMATION_APP_CLIENT_ID and AUTOMATION_APP_PRIVATE_KEY. A
+# missing or empty one fails the token step with "The 'client-id' (or deprecated 'app-id')
+# input must be set to a non-empty string".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Sufficient although release-please-action's README asks for more: every API call below
+# goes through the App token.
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          # The App's Client ID, which is neither the deprecated app-id input nor the
+          # numeric App ID. README.md says where to read it.
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

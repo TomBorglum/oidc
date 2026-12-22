@@ -1,0 +1,43 @@
+name: Tests
+
+# Deliberately NOT path-filtered. A filter that excludes a pull request leaves the checks
+# Pending rather than passing, which deadlocks a required check permanently.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  templates:
+    name: Templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Provide the template validator
+        uses: TomBorglum/actions/direnv/setup@513916a2030301a5d621bc74f170f6cc5d223cbb # v3.5.0
+
+      - name: Lint the CloudFormation templates
+        run: pixi run cfn-lint aws/*.yaml
+
+  # One required check covering the whole file. `name:` is the status check context the
+  # main-protection ruleset requires, so renaming it blocks every pull request.
+  # `always()`, so a failed job above fails this check rather than leaving it Pending.
+  tests-pass:
+    name: Tests pass
+    if: always()
+    needs: [templates]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assert every job passed
+        env:
+          TEMPLATES: ${{ needs.templates.result }}
+        run: |
+          set -euo pipefail
+          echo "templates=$TEMPLATES"
+          test "$TEMPLATES" = 'success'

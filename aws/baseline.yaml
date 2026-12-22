@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >-
+  Account-wide objects shared by every gha-<repo>-release stack: the GitHub OIDC
+  provider, the service role those stacks are created with, and the role this
+  repository's trust maintenance assumes.
+
+Resources:
+  # Deleting this breaks every role in the account that trusts GitHub, including roles no
+  # stack here owns, so it outlives the stack. An account that already has a provider for
+  # this issuer imports it instead: a second one for the same URL is refused.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # Attached to each gha-<repo>-release stack when that stack is created, and never
+  # afterwards: CloudFormation cannot attach a service role to an existing stack and
+  # cannot detach one. Every later update of those stacks therefore runs as this role
+  # whoever triggers it, so what it holds here is the whole of what any future template
+  # can do to a consumer role.
+  #
+  # It may rewrite a gha-*-release role's trust policy and read the role back. That is
+  # exactly what trust maintenance needs and nothing more: an update carrying a template
+  # that tries to write the role's permissions fails with AccessDenied and rolls back,
+  # which is what keeps CI write access from widening a consumer role or granting it
+  # anything beyond the SSM reads bin/provision gave it.
+  #
+  # The consumer role and its permissions are therefore not created by its stack.
+  # bin/provision makes both with the workstation's own credentials and brings the role
+  # under the stack with an IMPORT change set, which reads the resource and writes the
+  # stack's record of it.
+  #
+  # Neither role below is named gha-*-release, so neither falls inside the grant and
+  # neither can rewrite its own trust policy.
+  CloudFormationServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: oidc-cloudformation-service
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: consumer-trust-policies
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: MaintainConsumerTrust
+                Effect: Allow
+                Action:
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:GetRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gha-*-release
+
+  # Assumed by .github/workflows/maintain-trust.yml of this repository alone. Both claims
+  # are pinned because either one alone admits more: sub admits any workflow in the
+  # repository, job_workflow_ref admits this file called from any repository. The ref is
+  # a branch rather than a commit because a commit pin would need a mechanism to update
+  # itself; the main-protection ruleset with no bypass actors is what makes the branch
+  # safe. The numbers are this account owner's id and this repository's id, which the
+  # immutable sub form carries and a rename does not change.
+  MaintenanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: oidc-trust-maintenance
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !GetAtt GitHubOidcProvider.Arn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:TomBorglum@9831360/oidc@1506954427:ref:refs/heads/main
+                token.actions.githubusercontent.com:job_workflow_ref: TomBorglum/oidc/.github/workflows/maintain-trust.yml@refs/heads/main
+      Policies:
+        - PolicyName: release-stack-maintenance
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The stacks it may touch are named, and the region is not, because a
+              # consumer's stack lives in whichever region its repository publishes from.
+              # Updates reach the trusted set alone: the template is never sent, and the
+              # service role bound at create time bounds what the update can do.
+              - Sid: ReconcileReleaseStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:UpdateStack
+                  - cloudformation:DescribeStacks
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/gha-*-release/*
+              - Sid: ReadConsumerRoles
+                Effect: Allow
+                Action: iam:GetRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gha-*-release
+              # Discovering which stacks exist takes an account-wide call: ListStacks
+              # accepts no resource-level restriction.
+              - Sid: DiscoverStacks
+                Effect: Allow
+                Action: cloudformation:ListStacks
+                Resource: '*'
+
+Outputs:
+  OidcProviderArn:
+    Description: The GitHub OIDC provider every consumer role federates with.
+    Value: !GetAtt GitHubOidcProvider.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-oidc-provider-arn'
+
+  CloudFormationServiceRoleArn:
+    Description: Passed to each gha-<repo>-release stack at create time by bin/provision.
+    Value: !GetAtt CloudFormationServiceRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-cloudformation-service-role-arn'
+
+  MaintenanceRoleArn:
+    Description: Assumed by maintain-trust.yml.
+    Value: !GetAtt MaintenanceRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-maintenance-role-arn'
