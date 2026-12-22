@@ -92,7 +92,10 @@ organization instance afterwards.
 Nothing here leaves the always-free tier. Organizations and Identity Center carry no charge, and
 IAM, STS, CloudFormation on `AWS::*` resources, SSM Parameter Store Standard and the `alias/aws/ssm`
 managed key are free in perpetuity rather than for twelve months, so no allowance is consumed and
-none has to be apportioned across the organization's accounts.
+none has to be apportioned across the organization's accounts. Apportionment is the thing to rule
+out, because AWS applies the free tier to an organization's total usage rather than to each account:
+a quota-based tier would be shared, and an unmetered one cannot be drawn down. Consolidated billing
+itself carries no fee.
 
 ### What the trust policy becomes
 
@@ -391,21 +394,23 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Steps:
   1. Create an AWS Organization from the account that holds today's hand-provisioned objects, with
      all features enabled. That account becomes the management account. Performed in the console:
-     the CLI path needs a credential in that account, which the workstation does not hold.
+     the CLI path needs a credential in that account, which the workstation does not hold. The
+     account only gains objects: the `AWSServiceRoleForOrganizations` service-linked role, service
+     control policies enabled on the root, and a default SCP attached there. The existing OIDC
+     provider, roles, SSM parameters and IAM user are unmodified, and the publishing they serve
+     keeps working. That default SCP cannot reach them: an SCP never applies to the management
+     account, and the policy's two controls stop a member account leaving the organization and
+     closing itself.
      1. Confirm the account belongs to no organization. `https://console.aws.amazon.com/organizations/v2`
         shows the introduction page for a standalone account and an accounts list for one that is
         already a member. An account in an organization cannot create one.
-     2. Sign in to that account as an IAM user holding `organizations:CreateOrganization`,
-        `iam:CreateServiceLinkedRole`, `organizations:EnablePolicyType`,
-        `organizations:CreatePolicy` and `organizations:AttachPolicy`. The call itself needs the
-        first two, and `iam:CreateServiceLinkedRole` restricts to the
-        `organizations.amazonaws.com` service principal. The last three are the console's, for the
-        default security controls substep 6 keeps. `AdministratorAccess` covers all five. Check
-        `IAM` > `Users` in that account before starting. Where it has no such IAM user, sign in as
-        its root user: creating an organization is not among the tasks AWS reserves to root, so
-        this is a fallback for a one-time setup action rather than the intended path. A
-        pre-existing IAM user here is outside this plan, and Verification 14 counts users in the
-        member account alone, so one does not fail it.
+     2. Sign in to that account as its existing administrator IAM user, the one that created
+        today's hand-provisioned objects. Creating an organization from the console needs
+        `organizations:CreateOrganization` and `iam:CreateServiceLinkedRole` for the call, and
+        `organizations:EnablePolicyType`, `organizations:CreatePolicy` and
+        `organizations:AttachPolicy` for the default security controls substep 6 keeps.
+        `AdministratorAccess` covers all five. That IAM user is outside this plan's inventory, and
+        Verification 14 counts users in the member account alone, so it does not fail it.
      3. Open the Organizations console. Organizations is a global service with its endpoint in
         `us-east-1`, so the console's Region selector does not apply.
      4. Choose **Create an organization**. That button is all features. The **consolidated billing
@@ -443,6 +448,15 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
      the command `README.md` gives.
   7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
   8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or Identity Center.
+- Abort: steps 1 and 2 are reversible and step 3 is not, so the clean abandonment point is before a
+  member account exists. With the organization empty, **Settings** > **Delete organization** and the
+  organization id returns the management account to a standalone account, closing nothing and leaving
+  the hand-provisioned objects as they are. Once step 3 has run, deleting the organization first
+  requires removing every member account, and an account created through Organizations carries none
+  of the standalone information that removal needs: a support plan, verified contact details and a
+  payment method must be supplied first, or the call fails with `ConstraintViolationException`.
+  Closing the member account instead imposes a 90-day post-closure period before the organization can
+  be deleted.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
