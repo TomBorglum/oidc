@@ -405,12 +405,16 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         shows the introduction page for a standalone account and an accounts list for one that is
         already a member. An account in an organization cannot create one.
      2. Sign in to that account as its existing administrator IAM user, the one that created
-        today's hand-provisioned objects. Creating an organization from the console needs
-        `organizations:CreateOrganization` and `iam:CreateServiceLinkedRole` for the call, and
-        `organizations:EnablePolicyType`, `organizations:CreatePolicy` and
-        `organizations:AttachPolicy` for the default security controls substep 6 keeps.
-        `AdministratorAccess` covers all five. That IAM user is outside this plan's inventory, and
-        Verification 14 counts users in the member account alone, so it does not fail it.
+        today's hand-provisioned objects. Nothing is created by hand in this step. The console
+        creates the organization, AWS creates the `AWSServiceRoleForOrganizations` service-linked
+        role, and Organizations creates and attaches the default SCP. The sign-in identity has to
+        hold five permissions for that to succeed: `organizations:CreateOrganization` and
+        `iam:CreateServiceLinkedRole` for the call, and `organizations:EnablePolicyType`,
+        `organizations:CreatePolicy` and `organizations:AttachPolicy` for the default security
+        controls substep 6 keeps. `AdministratorAccess` covers all five, so the list is what
+        diagnoses an access-denied failure rather than work to do. That IAM user is outside this
+        plan's inventory, and Verification 14 counts users in the member account alone, so it does
+        not fail it.
      3. Open the Organizations console. Organizations is a global service with its endpoint in
         `us-east-1`, so the console's Region selector does not apply.
      4. Choose **Create an organization**. That button is all features, and the panel's own text
