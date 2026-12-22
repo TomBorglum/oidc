@@ -415,6 +415,13 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         diagnoses an access-denied failure rather than work to do. That IAM user is outside this
         plan's inventory, and Verification 14 counts users in the member account alone, so it does
         not fail it.
+
+        The console's top-right account menu names the signed-in identity: an IAM user appears as
+        `<name> @ <account-alias-or-id>`, the root user as the account alias or id alone. Running
+        `aws sts get-caller-identity --query Arn --output text` in CloudShell settles it, printing
+        an `:user/` ARN or a `:root` one. Either identity creates the same organization, with the
+        same feature set, service-linked role and default SCP, so a session that turns out to be
+        root is a preference to correct rather than a result to undo.
      3. Open the Organizations console. Organizations is a global service with its endpoint in
         `us-east-1`, so the console's Region selector does not apply.
      4. Choose **Create an organization**. That button is all features, and the panel's own text
