@@ -437,11 +437,17 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         inviting an existing account, not creating one, so runbook step 3 does not wait on it.
      6. Leave the service control policy Organizations attaches to the root in place. It stops a
         member account leaving the organization and closing itself.
-     7. Record the organization id, which starts `o-`.
-     8. Enable MFA on the management account's root user. That root user can create, change and
+     7. Confirm the feature set before going further, from CloudShell in this account:
+        `aws organizations describe-organization --query 'Organization.FeatureSet' --output text`
+        prints `ALL`. This is Verification 13's evidence, and taking it here rather than after
+        step 4 is what makes it actionable: `CONSOLIDATED_BILLING` is corrected by deleting the
+        organization and repeating substep 4, which costs nothing while no member account exists.
+     8. Record the organization id, which starts `o-`, and the root organizational unit id, which
+        starts `r-`. Both stay outside this repository, as the member account id does.
+     9. Enable MFA on the management account's root user. That root user can create, change and
         delete every object this plan provisions, and no service control policy restricts the
         management account.
-     9. Expect no charge. The management account becomes the payer for every member account, and
+     10. Expect no charge. The management account becomes the payer for every member account, and
         the payment method already on it covers the account runbook step 3 creates.
   2. Enable an organization instance of IAM Identity Center in the management account. Record the Region: an instance cannot be moved, only deleted and recreated.
   3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
