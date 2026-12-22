@@ -416,8 +416,9 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         plan's inventory, and Verification 14 counts users in the member account alone, so it does
         not fail it.
 
-        The console's top-right account menu names the signed-in identity: an IAM user appears as
-        `<name> @ <account-alias-or-id>`, the root user as the account alias or id alone. Running
+        The console's top-right account menu names the signed-in identity, on a second line under
+        the account name and id. An IAM user's name appears there; a root session shows no such
+        line. Running
         `aws sts get-caller-identity --query Arn --output text` in CloudShell settles it, printing
         an `:user/` ARN or a `:root` one. Either identity creates the same organization, with the
         same feature set, service-linked role and default SCP, so a session that turns out to be
