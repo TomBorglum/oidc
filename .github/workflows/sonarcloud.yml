@@ -19,6 +19,6 @@ jobs:
         with:
           # Full history so SonarCloud can attribute issues to the right commits.
           fetch-depth: 0
-      - uses: TomBorglum/actions/sonar/scan@513916a2030301a5d621bc74f170f6cc5d223cbb # v3.5.0
+      - uses: TomBorglum/actions/sonar/scan@f0b956b7349c1e96eeecbff2717667880e7b3c2d # v3.5.1
         with:
           sonar-token: ${{ secrets.SONAR_TOKEN }}

@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
 
       - name: Provide the template validator
-        uses: TomBorglum/actions/direnv/setup@513916a2030301a5d621bc74f170f6cc5d223cbb # v3.5.0
+        uses: TomBorglum/actions/direnv/setup@f0b956b7349c1e96eeecbff2717667880e7b3c2d # v3.5.1
 
       - name: Lint the CloudFormation templates
         run: pixi run cfn-lint aws/*.yaml
