@@ -54,6 +54,8 @@ further mechanics:
 | Maintenance role trust | Both claims: `sub` equal to `repo:TomBorglum@<owner-id>/oidc@<repo-id>:ref:refs/heads/main` and `job_workflow_ref` equal to `TomBorglum/oidc/.github/workflows/maintain-trust.yml@refs/heads/main` | A SHA pin here would need a mechanism to update itself. `main-protection` with no bypass actors is the control. Both claims are pinned because either alone admits more than intended |
 | Rulesets on a private consumer | Attempted, `403` reported as expected, not fatal | Rulesets need GitHub Pro on a private repository, confirmed by `gh api repos/TomBorglum/stock-picker/rulesets` |
 | Reporting | Issue on the consumer within 7 days of the backstop | An opaque `sts:AssumeRoleWithWebIdentity` refusal at release time is the alternative |
+| Role creation | `bin/provision` creates the `gha-<repo>-release` role and its inline policy with workstation credentials, then imports it into the stack with `create-change-set --change-set-type IMPORT` | The service role is attached at create time and cannot be attached later, so a stack that creates the role needs `iam:CreateRole` and `iam:PutRolePolicy` on that role. Importing leaves the service role at `iam:UpdateAssumeRolePolicy` alone, which is what makes a modified template unable to widen a consumer role |
+| Release App | `tomborglum-workflows-bot`, integration `5286825`, installed on `TomBorglum/oidc` as well as `TomBorglum/workflows` | `version-tags` needs a bypass actor that exists on the repository, and a second App would be a second private key to rotate. The App's key now reaches two repositories, so `_release-please.yml`'s single-repository blast-radius comment is rewritten rather than copied |
 | Drift detection | The daily reconcile diffs each role's live assume-role policy against the stack's `TrustedWorkflowRefs` and fails the run on a mismatch, reporting and never correcting | Free forever, reusing a schedule and credential that already exist. CloudTrail's free management events are the 90-day Event history, not an event source; durable delivery to EventBridge needs a trail, a trail needs an S3 bucket, and S3 Standard has no perpetual free tier. Correcting silently would erase the evidence of what changed |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
@@ -173,9 +175,20 @@ performs updates under the caller's own credentials, which would force the maint
 the IAM write directly, and a service role cannot be attached to an existing stack. Updates then run
 as that role whoever triggers them, so the trusted set can be rewritten and nothing else can: an
 update carrying an altered template that tries to write the role's inline policy fails with
-`AccessDenied` and rolls back. The residual risk is bounded and inherent — whoever controls
-maintenance can repoint any `gha-*-release` trust policy, and each of those roles can read the
-parameters its own profile declared.
+`AccessDenied` and rolls back.
+
+That holds only because the stack never creates the role. Creating an `AWS::IAM::Role` that carries
+`Policies` calls `iam:CreateRole` and `iam:PutRolePolicy`, which the service role does not hold, so
+the first `create-stack` would fail under it. `bin/provision` instead creates the role and writes its
+inline policy with the workstation's own credentials, then brings it under the stack with
+`create-change-set --change-set-type IMPORT --role-arn <service role>`. An import reads the resource
+and writes the stack's record of it; it calls neither action. The role therefore carries
+`DeletionPolicy: Retain`, which import requires, and `bin/teardown` deletes the role itself after
+`delete-stack`, as it already must for the SSM parameter.
+
+The residual risk is bounded and inherent — whoever controls maintenance can repoint any
+`gha-*-release` trust policy, and each of those roles can read the parameters its own profile
+declared.
 
 ### What provisioning does
 
@@ -189,9 +202,11 @@ any variable the profile declares passed as `--var NAME=value`:
    `gh api repos/<repo>/releases/latest`.
 4. Prompts with `read -rs` for each secret the profile declares, writes it with
    `aws ssm put-parameter`, and clears it.
-5. Deploys `aws/role.yaml` as stack `gha-<repo>-release` with
-   `aws cloudformation deploy --role-arn <service role>`, which creates or updates. The role must be
-   on the first deploy.
+5. Puts `aws/role.yaml` behind stack `gha-<repo>-release`. Where the stack does not exist, creates
+   the role and its inline policy with `aws iam create-role` and `aws iam put-role-policy`, then
+   imports it with `create-change-set --change-set-type IMPORT --role-arn <service role>` followed by
+   `execute-change-set`. Where it does, `aws cloudformation deploy --role-arn <service role>`
+   converges it. The service role is bound by the import and is never passed again.
 6. Writes the repository secrets and variables the profile names, with `gh secret set` and
    `gh variable set`.
 7. Runs `targets/<target>/post-provision` if the profile has one.
