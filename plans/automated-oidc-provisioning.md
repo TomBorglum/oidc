@@ -257,8 +257,8 @@ In `TomBorglum/oidc`, created by Phase 1:
 | `pixi.toml`, `.envrc` | `cfn-lint`, `shellcheck` and `check-jsonschema` pinned exactly, `use pixi 0.86.0` |
 | `.github/workflows/release-please.yml`, `sonarcloud.yml`, `test.yml`, `.github/dependabot.yml`, `release-please-config.json`, `.release-please-manifest.json`, `sonar-project.properties` | Copied from `TomBorglum/workflows` and adjusted for `TomBorglum_oidc`. The `_` prefix is dropped: it distinguishes an internal workflow from a reusable one in a repository that publishes both, and every workflow here executes |
 
-Scaffolding follows `TomBorglum/workflows` exactly: `main-protection` requiring `Tests pass` and
-`SonarCloud Code Analysis` with no bypass actors, `version-tags` with Integration `5286825` as its
+Scaffolding follows `TomBorglum/workflows`: `main-protection` requiring `Tests pass` and
+`SonarCloud Code Analysis` with no bypass actors, `version-tags` with Integration `6342757` as its
 only bypass actor, `released-versions` with none. `.github/dependabot.yml` keeps the `deps` prefix,
 the `actions` group and the 7-day cooldown; its reasoning about a shared `.github/workflows`
 directory does not apply, since `oidc` publishes no reusable workflow, so that comment is rewritten

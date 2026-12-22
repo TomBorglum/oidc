@@ -49,10 +49,13 @@ update. Widening them widens every consumer role with them.
 | `AUTOMATION_APP_PRIVATE_KEY` | `release-please.yml` |
 | `SONAR_TOKEN` | `sonarcloud.yml` |
 
-The `tomborglum-workflows-bot` GitHub App has to be installed on this repository: releases
-are cut as it, and the `version-tags` ruleset names it as its only bypass actor, so no
-release tag is created without it. `TomBorglum/workflows`' README states where the App's
-Client ID is read.
+The `oidc-bot` GitHub App (App ID `6342757`) has to be installed on this repository:
+releases are cut as it, and the `version-tags` ruleset names it as its only bypass actor,
+so no release tag is created without it. It is a dedicated App rather than the one
+`TomBorglum/workflows` uses. That repository's releases define what consumers trust, and
+write access to `main` here repoints any consumer's trust policy, so one key authorised on
+both would reach both halves of the boundary at once. `TomBorglum/workflows`' README states
+where an App's Client ID is read.
 
 `main-protection` requires `Tests pass` and `SonarCloud Code Analysis` and permits no
 bypass actor. That is what makes `oidc-trust-maintenance` safe to pin to `refs/heads/main`
