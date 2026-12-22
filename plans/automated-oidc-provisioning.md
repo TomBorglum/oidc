@@ -436,7 +436,13 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         verification mail. An account that verified before is not asked again. Verification gates
         inviting an existing account, not creating one, so runbook step 3 does not wait on it.
      6. Leave the service control policy Organizations attaches to the root in place. It stops a
-        member account leaving the organization and closing itself.
+        member account leaving the organization and closing itself. `aws organizations list-roots`
+        reports `SERVICE_CONTROL_POLICY` as `ENABLED`, and
+        `aws organizations list-policies-for-target --target-id <root id> --filter
+        SERVICE_CONTROL_POLICY` lists what is attached, `FullAWSAccess` among it. The substep
+        confirms and changes nothing, and an absent leave-and-close policy breaks nothing: no part
+        of this plan rests on an SCP, whose reach is the member accounts rather than the trust
+        policy that is the actual boundary.
      7. Confirm the feature set before going further, from CloudShell in this account:
         `aws organizations describe-organization --query 'Organization.FeatureSet' --output text`
         prints `ALL`. This is Verification 13's evidence, and taking it here rather than after
