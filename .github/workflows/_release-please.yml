@@ -1,16 +1,15 @@
 name: Release Please
 
-# Authenticates as the tomborglum-workflows-bot GitHub App, never with GITHUB_TOKEN: an
-# event created with GITHUB_TOKEN triggers no further workflow run, so the release pull
-# request would never run the required SonarCloud gate and could never satisfy
-# main-protection.
+# Authenticates as the oidc-bot GitHub App, never with GITHUB_TOKEN: an event created
+# with GITHUB_TOKEN triggers no further workflow run, so the release pull request would
+# never run the required SonarCloud gate and could never satisfy main-protection.
 #
-# The App is installed on TomBorglum/workflows and on this repository, and nowhere else,
-# so a leaked private key reaches those two. It needs Contents: read/write (branch, tag,
-# release), Pull requests: read/write and Issues: read/write (the autorelease:* labels),
-# and two repository secrets: AUTOMATION_APP_CLIENT_ID and AUTOMATION_APP_PRIVATE_KEY. A
-# missing or empty one fails the token step with "The 'client-id' (or deprecated 'app-id')
-# input must be set to a non-empty string".
+# The App is installed on this repository alone, so a leaked private key reaches nothing
+# else. It needs Contents: read/write (branch, tag, release), Pull requests: read/write
+# and Issues: read/write (the autorelease:* labels), and two repository secrets:
+# AUTOMATION_APP_CLIENT_ID and AUTOMATION_APP_PRIVATE_KEY. A missing or empty one fails
+# the token step with "The 'client-id' (or deprecated 'app-id') input must be set to a
+# non-empty string".
 
 on:
   push:
