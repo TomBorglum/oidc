@@ -413,9 +413,11 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         Verification 14 counts users in the member account alone, so it does not fail it.
      3. Open the Organizations console. Organizations is a global service with its endpoint in
         `us-east-1`, so the console's Region selector does not apply.
-     4. Choose **Create an organization**. That button is all features. The **consolidated billing
-        features** link beside it creates the other feature set, and converting afterwards needs
-        every member account to accept a handshake. A wrong choice is undone on the console's
+     4. Choose **Create an organization**. That button is all features, and the panel's own text
+        under it says so. The **consolidated billing features** link below the button creates the
+        other feature set, and converting afterwards needs every member account to accept a
+        handshake. The page that follows lists the AWS accounts, holding this account alone in the
+        root organizational unit. A wrong choice is undone on the console's
         **Settings** page with **Delete organization**, which is clean only while the organization
         holds no member account.
      5. Verify the management account's email address within 24 hours, if Organizations sends a
