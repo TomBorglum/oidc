@@ -452,10 +452,15 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         starts `r-`. Both stay outside this repository, as the member account id does.
      9. Enable MFA on the management account's root user. That root user can create, change and
         delete every object this plan provisions, and no service control policy restricts the
-        management account.
+        management account. `aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled'`
+        returns `1` where it is already on. Assigning a device requires signing in as the root
+        user; an administrator IAM user cannot do it on root's behalf.
      10. Expect no charge. The management account becomes the payer for every member account, and
         the payment method already on it covers the account runbook step 3 creates.
-  2. Enable an organization instance of IAM Identity Center in the management account. Record the Region: an instance cannot be moved, only deleted and recreated.
+  2. Enable an organization instance of IAM Identity Center in the management account. Record the
+     Region: an instance cannot be moved, only deleted and recreated. Identity Center brings its own
+     identity store, whose MFA configuration is separate from the account's root and IAM user MFA,
+     so neither one satisfies the other.
   3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
@@ -486,10 +491,10 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Progress: runbook step 1 is done. The organization exists with the management account alone in
   the root organizational unit, created by the account's existing administrator IAM user rather
   than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set needs
-  no correction. The email is verified, and the root carries `FullAWSAccess` with the default
-  `DenyLeaveAndCloseAccount`, so substep 6 holds as written. Outstanding in step 1: MFA on the
-  management account's root user, and the billing check a day after. Step 3 remains the first
-  irreversible step.
+  no correction. The email is verified, the root carries `FullAWSAccess` with the default
+  `DenyLeaveAndCloseAccount`, and the root user and the administrator IAM user both already hold
+  MFA. Step 1 is complete but for substep 10, the billing check a day after. Step 3 remains the
+  first irreversible step.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
