@@ -62,6 +62,7 @@ further mechanics:
 | Shell validation | SonarCloud's Shell analyzer alone; no `shellcheck` pin | It analyses Bash and POSIX Shell, is not Enterprise-gated, and `sonar.sources=.` already reaches `bin/`. No other repository in this ecosystem pins `shellcheck`, `workflows` included, which carries more shell than this one will. The trade accepted: Sonar's shell rules are fewer and less idiom-specific than ShellCheck's |
 | Schema validation | `check-jsonschema` in CI for both the schema and its instances, and a `# yaml-language-server: $schema=` modeline in each `target.yaml` | A schema that is not a valid schema accepts anything, so the metaschema check is what makes the instance check mean something. The modeline is how `workflows` gives `.github/fixtures/docker-hub-publish.yml` completion, and it reaches any editor driving `yaml-language-server` rather than Zed alone |
 | Verification 13's credential | A second Identity Center permission set, `organizations:DescribeOrganization` alone, assigned to the management account | The provisioning permission set reaches the member account only, so the organization's feature set is unreadable from it. A read-only set keeps the check on short-lived credentials and keeps the management account's root user out of routine use. `iam:ListUsers` stays in the provisioning set, because Verification 14 reads the member account |
+| Identity Center Region | `eu-north-1` | The instance cannot be moved, only deleted and recreated, so the choice is permanent. Nearest Region to the operator, and the one Verification 7 already names for a stack deployment |
 | Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
@@ -461,6 +462,21 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
      Region: an instance cannot be moved, only deleted and recreated. Identity Center brings its own
      identity store, whose MFA configuration is separate from the account's root and IAM user MFA,
      so neither one satisfies the other.
+     1. Set the console's Region selector to `eu-north-1` before opening the service. The instance
+        is created in whichever Region is current at that moment, and everything it holds — users,
+        groups, permission sets and assignments — is stored there.
+     2. Open the IAM Identity Center console, signed in to the management account as the
+        administrator IAM user.
+     3. Where a single-Region or multi-Region instance choice appears, take single-Region. Nothing
+        in this plan reads Identity Center from a second Region.
+     4. Choose **Enable**. Called from the management account of an existing organization, this
+        creates the organization instance, of which a management account holds at most one.
+     5. Record the AWS access portal URL, of the form `https://d-xxxxxxxxxx.awsapps.com/start`,
+        alongside the Region. Runbook step 5 passes both to `aws configure sso`.
+     6. Create a user in the Identity Center directory, which is the default identity source.
+        Runbook step 4 assigns the permission sets to this user. It is a separate identity from the
+        administrator IAM user the console is signed in as, and from the root user.
+     7. Turn MFA on for that directory. The account's root and IAM user MFA does not reach it.
   3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
