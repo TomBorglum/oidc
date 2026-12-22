@@ -378,7 +378,7 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   Renamed at the gate, on the user's instruction: the three workflows lose the `_` prefix the copies carried. It marks an internal workflow in a repository that publishes reusable ones too, which `oidc` does not. No status check context changes, because `main-protection` requires the job `name:` `Tests pass` and SonarCloud's own `SonarCloud Code Analysis`, neither derived from a filename.
 
 ### Phase 2 — Account and operator identity
-- Status: not started
+- Status: in progress
 - Kind: —
 - Deliverable: a dedicated member account holds the baseline, and the operator reaches it with short-lived credentials from IAM Identity Center rather than an access key.
 - Complexity: —
