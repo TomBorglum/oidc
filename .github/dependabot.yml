@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # Prefixed "deps", not "ci": release-please keeps it in the changelog and cuts a patch
+  # release for it. Nothing here is published to other people's workflows, so a release
+  # nobody needed costs nothing, while an unrecorded bump of an action that runs with this
+  # repository's trust-policy credentials is invisible.
+  #
+  # Seven days, so a withdrawn or compromised release surfaces before it runs with those
+  # credentials. One window, not three: for github-actions only default-days is honoured,
+  # and the semver-major/minor/patch-days keys would read as policy while doing nothing.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    cooldown:
+      default-days: 7

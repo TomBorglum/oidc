@@ -1,0 +1,26 @@
+name: Update pixi dependencies
+
+# Bumps the versions pinned in pixi.toml, Dependabot carrying no pixi ecosystem. The App
+# this authenticates as, and the two secrets it needs, are in README.md.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Queues rather than cancels: a run stopped after it has pushed deps/pixi leaves a
+# half-made pull request.
+concurrency:
+  group: update-pixi-dependencies
+  cancel-in-progress: false
+
+jobs:
+  # Every input left at its default; the called workflow documents them.
+  update:
+    uses: TomBorglum/workflows/.github/workflows/update-pixi-dependencies.yml@b1fc1cea3e9a178c4920991f22a661d8238d7d86 # v2.1.1
+    secrets:
+      app-client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+      app-private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}

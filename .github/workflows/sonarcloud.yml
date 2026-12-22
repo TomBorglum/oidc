@@ -1,0 +1,24 @@
+name: SonarCloud
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so SonarCloud can attribute issues to the right commits.
+          fetch-depth: 0
+      - uses: TomBorglum/actions/sonar/scan@513916a2030301a5d621bc74f170f6cc5d223cbb # v3.5.0
+        with:
+          sonar-token: ${{ secrets.SONAR_TOKEN }}

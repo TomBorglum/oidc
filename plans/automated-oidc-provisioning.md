@@ -1,0 +1,501 @@
+# Automated OIDC provisioning
+
+## Context
+
+`docs/docker-hub-publish.md` §"The AWS objects" is a manual runbook: an SSM SecureString, an IAM
+role, a trust policy and an inline policy created by hand in the console, plus a repository secret
+and two variables, for every repository that publishes to Docker Hub. It is performed rarely enough
+to be forgotten between uses.
+
+The trust policy admits `job_workflow_ref` at `...@refs/tags/v*.*.*` because maintaining an exact
+pin by hand is impractical. That is a standing grant to every future release of
+`TomBorglum/workflows`, including releases the consumer has never adopted.
+
+Automating provisioning removes the runbook. Automating maintenance removes the reason for the
+wildcard: the trust policy can name exact commits and follow releases without intervention.
+
+New repository `TomBorglum/oidc` holds both, in two layers. The **core** knows about GitHub OIDC,
+AWS and SHA-pinned reusable workflows, and nothing else. A **target profile** supplies what is
+specific to one publishing destination. Docker Hub release publishing is the first profile; the
+core is not shaped by it.
+
+The name is provider-neutral and use-case-neutral: AWS is one directory, and Google Cloud workload
+identity federation, Azure federated credentials or HashiCorp Vault would be siblings.
+
+## Decisions
+
+Settled in the interview:
+
+| Decision | Value |
+| --- | --- |
+| Vehicle | Workstation script plus CloudFormation, in AWS's always-free tier throughout |
+| Location | New public repository `TomBorglum/oidc`, created with `gh repo create` |
+| Layout | Provider-scoped (`aws/`) and target-scoped (`targets/<name>/`) |
+| Trust claim | `StringEquals` on `job_workflow_ref` carrying a 40-character commit SHA |
+| Consumer pin | `@<sha>`, replacing the `@vX.Y.Z` exception in README's pinning table |
+| `sub` | Unchanged: `repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/tags/v*`, immutable form |
+| Transition | Trust the outgoing and incoming values together, never a gap |
+| PAT input | Silent interactive prompt; never an argument, a file or an environment variable |
+| Docs | §"The AWS objects" rewritten to contract and rationale, linking to `TomBorglum/oidc` |
+| Plan file | `TomBorglum/oidc`, from Phase 1 |
+
+Settled on best-practice grounds at the user's instruction, after they declined to adjudicate
+further mechanics:
+
+| Decision | Value | Why |
+| --- | --- | --- |
+| Core versus target | The core templates and `bin/provision` take the workflow ref, the `sub` context and the secret paths as parameters. A target profile is a schema-validated `targets/<name>/target.yaml` plus an optional `post-provision` script | Docker Hub is one destination. Hard-coding it into the role template or the reconciler would make a second destination a rewrite rather than a file |
+| Generic grant | The core role template grants `ssm:GetParameter` on a parameterised list of paths and `kms:Decrypt` via `ssm` only | That is the generic shape of "AWS holds a credential for a provider that has no OIDC", which is why AWS is in this picture at all |
+| Trust set source | `workflows`' release history alone | A policy computed from consumer pins would let consumer write access widen trust; computed from releases it cannot |
+| Predecessor removal | On observed adoption, 30-day calendar backstop | Credential-rotation practice is verify-then-deactivate; the backstop forces an unmaintained consumer to move. Floor is the 7-day Dependabot cooldown plus a weekly cycle |
+| Drift handling | None needed | The policy names only SHAs, so a consumer reverting to a tag pin stops matching. Enforcement is structural, not a check |
+| Trigger | Workflow-repository release, plus daily reconcile | Event-driven with a converging backstop |
+| Maintenance privilege | `cloudformation:UpdateStack` and `iam:GetRole` on `gha-*-release`. The attached service role holds `iam:UpdateAssumeRolePolicy` on `role/gha-*-release` and nothing else — specifically not `iam:PutRolePolicy` or `iam:AttachRolePolicy` | `iam:CreateRole` never reachable from GitHub. `iam:PassRole` is not a control here: CloudFormation states that anyone able to operate a stack uses its service role whether or not they hold `iam:PassRole`, and the role cannot be detached once attached. The service role's own permission set is therefore the whole boundary, and withholding the policy-writing actions is what stops a modified template attaching `AdministratorAccess` to a consumer role |
+| Maintenance role trust | Both claims: `sub` equal to `repo:TomBorglum@<owner-id>/oidc@<repo-id>:ref:refs/heads/main` and `job_workflow_ref` equal to `TomBorglum/oidc/.github/workflows/maintain-trust.yml@refs/heads/main` | A SHA pin here would need a mechanism to update itself. `main-protection` with no bypass actors is the control. Both claims are pinned because either alone admits more than intended |
+| Rulesets on a private consumer | Attempted, `403` reported as expected, not fatal | Rulesets need GitHub Pro on a private repository, confirmed by `gh api repos/TomBorglum/stock-picker/rulesets` |
+| Reporting | Issue on the consumer within 7 days of the backstop | An opaque `sts:AssumeRoleWithWebIdentity` refusal at release time is the alternative |
+| Role creation | `bin/provision` creates the `gha-<repo>-release` role and its inline policy with workstation credentials, then imports it into the stack with `create-change-set --change-set-type IMPORT` | The service role is attached at create time and cannot be attached later, so a stack that creates the role needs `iam:CreateRole` and `iam:PutRolePolicy` on that role. Importing leaves the service role at `iam:UpdateAssumeRolePolicy` alone, which is what makes a modified template unable to widen a consumer role |
+| Phase 1 breadth | Shipped as one pull request at 13 changed files, against the ten-file cap for a feature phase | The user's decision, taken after the three-way split in Phase 1's `Notes` was put to them |
+| Release App | `oidc-bot`, App ID `6342757`, registered for `TomBorglum/oidc` and installed on it alone | `version-tags` needs a bypass actor that exists on the repository. The interview chose to share `tomborglum-workflows-bot` to avoid a second key; a dedicated App is better, because `oidc` is the trust anchor rather than an ordinary repository. The maintenance role trusts `refs/heads/main` of `oidc` and holds `iam:UpdateAssumeRolePolicy` on every `gha-*-release` role, so write access to that branch is the power to repoint any consumer's trust policy. One key authorised on both `workflows`, whose releases define what consumers trust, and `oidc`, which decides who is trusted, would reach both halves of the boundary at once. `require_extra_approval_for_unattributed_changes` is what keeps an App-authored change from merging on the status checks alone, and it is a single setting. The App carries Contents, Pull requests and Issues read/write, the last for the `autorelease:*` labels |
+| Drift detection | The daily reconcile diffs each role's live assume-role policy against the stack's `TrustedWorkflowRefs` and fails the run on a mismatch, reporting and never correcting | Free forever, reusing a schedule and credential that already exist. CloudTrail's free management events are the 90-day Event history, not an event source; durable delivery to EventBridge needs a trail, a trail needs an S3 bucket, and S3 Standard has no perpetual free tier. Correcting silently would erase the evidence of what changed |
+| Operator identity | An AWS Organization with an organization instance of IAM Identity Center, a dedicated member account for this plan's objects, and a permission set scoped to provisioning. No IAM user is created and no access key is issued | IAM's guidance is that human users federate for temporary credentials and that IAM users are for cases federation does not cover. The workstation holds `iam:CreateRole` and `iam:PutRolePolicy` by design, so it is the most privileged identity in the system and the one least suited to a static key. Organizations and Identity Center carry no charge |
+| Shell validation | SonarCloud's Shell analyzer alone; no `shellcheck` pin | It analyses Bash and POSIX Shell, is not Enterprise-gated, and `sonar.sources=.` already reaches `bin/`. No other repository in this ecosystem pins `shellcheck`, `workflows` included, which carries more shell than this one will. The trade accepted: Sonar's shell rules are fewer and less idiom-specific than ShellCheck's |
+| Schema validation | `check-jsonschema` in CI for both the schema and its instances, and a `# yaml-language-server: $schema=` modeline in each `target.yaml` | A schema that is not a valid schema accepts anything, so the metaschema check is what makes the instance check mean something. The modeline is how `workflows` gives `.github/fixtures/docker-hub-publish.yml` completion, and it reaches any editor driving `yaml-language-server` rather than Zed alone |
+| Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
+
+Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
+mirroring `/home/tombo/projects/workflows`; `aws/baseline.yaml` and `aws/role.yaml` as template names,
+`bin/provision` and `bin/teardown` as command names, `TrustedWorkflowRefs` as the trust parameter
+name, `cfn-lint` from conda-forge as the template validator, mirroring how `workflows` pins
+`check-jsonschema`.
+
+## Approach
+
+### Which account, and who deploys into it
+
+Everything in this plan lives in a dedicated member account of an AWS Organization whose management
+account holds Organizations and IAM Identity Center alone. The OIDC provider, the service role, the
+maintenance role and every `gha-<repo>-release` role are in the member account. That account is
+new, so `aws/baseline.yaml` meets no existing `token.actions.githubusercontent.com` provider and
+needs no import; the hand-provisioned objects stay in the account that holds them until a migration
+retires them.
+
+The operator reaches the member account through Identity Center and a permission set scoped to what
+the baseline deploy and `bin/provision` call. The credentials are short-lived and nothing is stored
+on the workstation.
+
+An account instance of Identity Center would avoid AWS Organizations and is rejected: AWS scopes it
+to application deployments in one account and Region, and it cannot be converted or merged into an
+organization instance afterwards.
+
+Nothing here leaves the always-free tier. Organizations and Identity Center carry no charge, and
+IAM, STS, CloudFormation on `AWS::*` resources, SSM Parameter Store Standard and the `alias/aws/ssm`
+managed key are free in perpetuity rather than for twelve months, so no allowance is consumed and
+none has to be apportioned across the organization's accounts.
+
+### What the trust policy becomes
+
+`StringEquals` takes an array, which is an OR, so the transition needs no second statement:
+
+```json
+"Condition": {
+  "StringEquals": {
+    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+    "token.actions.githubusercontent.com:job_workflow_ref": [
+      "TomBorglum/workflows/.github/workflows/docker-hub-publish.yml@b1fc1cea3e9a178c4920991f22a661d8238d7d86",
+      "TomBorglum/workflows/.github/workflows/docker-hub-publish.yml@<predecessor sha>"
+    ]
+  },
+  "StringLike": {
+    "token.actions.githubusercontent.com:sub":
+      "repo:TomBorglum@<owner-id>/<repository>@<repository-id>:ref:refs/tags/v*"
+  }
+}
+```
+
+Nothing in `aws/role.yaml` names Docker Hub or `docker-hub-publish.yml`. The ref strings are passed
+whole as a `CommaDelimitedList` stack parameter and used with `!Ref`: CloudFormation cannot map a
+prefix over a list, so the caller composes them, and a ref string contains no comma. `v2.1.1` of
+`TomBorglum/workflows` is `b1fc1cea3e9a178c4920991f22a661d8238d7d86`, the current newest release.
+
+### What a target profile declares
+
+`targets/dockerhub/target.yaml`, validated against `schema/target.json` by `check-jsonschema`, the
+same validator and the same pattern `workflows` already uses for its config file. The modeline is
+part of the file, not decoration: it is what gives an editor driving `yaml-language-server`
+completion against the schema, and a profile authored without it validates in CI while editing
+blind.
+
+```yaml
+# yaml-language-server: $schema=../../schema/target.json
+workflow-repository: TomBorglum/workflows
+workflow-path: .github/workflows/docker-hub-publish.yml
+sub-context: 'ref:refs/tags/v*'
+secrets:
+  - path-template: /{project}/release/dockerhub-pat
+    description: Docker Hub personal access token, Read & Write
+repository-variables:
+  - AWS_REGION
+  - DOCKERHUB_NAMESPACE
+repository-secrets:
+  - AWS_RELEASE_ROLE_ARN
+```
+
+`targets/dockerhub/post-provision` holds what only this destination needs: creating the Docker Hub
+repository so visibility is set before the first push, since Docker Hub creates one implicitly on
+first push and defaults it to public. It runs with the PAT already supplied, reports a refusal
+rather than failing, and the core never calls it except by name from the profile.
+
+The caller scaffold `targets/dockerhub/scaffold/` holds the two files written into the consumer,
+fixed here rather than left to the implementer:
+
+```yaml
+name: Release
+
+on:
+  release:
+    types: [published]
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: TomBorglum/workflows/.github/workflows/docker-hub-publish.yml@<sha> # <version>
+    with:
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-ssm-parameter: /<project>/release/dockerhub-pat
+      dockerhub-namespace: ${{ vars.DOCKERHUB_NAMESPACE }}
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_RELEASE_ROLE_ARN }}
+```
+
+`docker-hub-publish.yml` declares neither triggers nor concurrency, so both are the caller's. The
+`config` input is omitted because its default is already `.github/docker-hub-publish.yml`.
+`pull_request` is included because every event but `release` builds, scans and gates while
+publishing nothing.
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TomBorglum/workflows/<version>/schema/docker-hub-publish.json
+images:
+  directories:
+    <directory>:
+```
+
+### What CloudFormation holds, and what it does not
+
+The stack holds the IAM role, its trust policy and its inline policy, plus the `WorkflowRepository`
+and `WorkflowPath` parameters that tell the reconciler whose releases to follow. It does not hold
+the SSM parameter: `AWS::SSM::Parameter` does not create a `SecureString`, and routing a credential
+through a stack parameter would place it in stack events regardless. `bin/provision` writes it with
+`aws ssm put-parameter --type SecureString --tier Standard`, and `bin/teardown` deletes it
+explicitly, because `delete-stack` will not.
+
+Two values cannot be resolved inside a template and are passed as parameters: the `alias/aws/ssm`
+key ARN, since an IAM `Resource` must name a key ARN rather than an alias, and the owner and
+repository ids the immutable `sub` form carries.
+
+**The service role is attached at create time and never afterwards.** A stack created without one
+performs updates under the caller's own credentials, which would force the maintenance role to hold
+the IAM write directly, and a service role cannot be attached to an existing stack. Updates then run
+as that role whoever triggers them, so the trusted set can be rewritten and nothing else can: an
+update carrying an altered template that tries to write the role's inline policy fails with
+`AccessDenied` and rolls back.
+
+That holds only because the stack never creates the role. Creating an `AWS::IAM::Role` that carries
+`Policies` calls `iam:CreateRole` and `iam:PutRolePolicy`, which the service role does not hold, so
+the first `create-stack` would fail under it. `bin/provision` instead creates the role and writes its
+inline policy with the workstation's own credentials, then brings it under the stack with
+`create-change-set --change-set-type IMPORT --role-arn <service role>`. An import reads the resource
+and writes the stack's record of it; it calls neither action. The role therefore carries
+`DeletionPolicy: Retain`, which import requires, and `bin/teardown` deletes the role itself after
+`delete-stack`, as it already must for the SSM parameter.
+
+The residual risk is bounded and inherent — whoever controls maintenance can repoint any
+`gha-*-release` trust policy, and each of those roles can read the parameters its own profile
+declared.
+
+### What provisioning does
+
+`bin/provision --target dockerhub --repo <owner>/<repo> --project <name> --region <region>`, with
+any variable the profile declares passed as `--var NAME=value`:
+
+1. Reads and validates `targets/<target>/target.yaml`.
+2. Resolves `owner.id` and `id` with `gh api repos/<owner>/<repo>`, and the key ARN with
+   `aws kms describe-key --key-id alias/aws/ssm`.
+3. Resolves the newest released SHA of the profile's `workflow-repository` with
+   `gh api repos/<repo>/releases/latest`.
+4. Prompts with `read -rs` for each secret the profile declares, writes it with
+   `aws ssm put-parameter`, and clears it.
+5. Puts `aws/role.yaml` behind stack `gha-<repo>-release`. Where the stack does not exist, creates
+   the role and its inline policy with `aws iam create-role` and `aws iam put-role-policy`, then
+   imports it with `create-change-set --change-set-type IMPORT --role-arn <service role>` followed by
+   `execute-change-set`. Where it does, `aws cloudformation deploy --role-arn <service role>`
+   converges it. The service role is bound by the import and is never passed again.
+6. Writes the repository secrets and variables the profile names, with `gh secret set` and
+   `gh variable set`.
+7. Runs `targets/<target>/post-provision` if the profile has one.
+8. Creates `version-tags` and `released-versions`, reporting a `403` on a private repository as
+   expected rather than failing.
+9. Opens a pull request on the consumer adding the profile's scaffold, pinned to the SHA from
+   step 3. A pull request rather than a push, which `main-protection` forbids on a public consumer
+   and which would bypass review on a private one.
+10. Prints which guarantees are in force and which the repository's plan does not permit.
+
+`--dry-run` performs steps 1 to 3 and renders every artefact to stdout without writing anything,
+which is what the phase verifications diff against committed fixtures.
+
+### What maintenance does
+
+`.github/workflows/maintain-trust.yml`, on `repository_dispatch` and on a daily schedule:
+
+1. Lists its own stacks matching `gha-*-release` and reads each one's `WorkflowRepository`,
+   `WorkflowPath` and `TrustedWorkflowRefs`.
+2. For each distinct workflow repository, lists released SHAs with their publication dates.
+3. Computes each stack's trusted set: the newest released SHA, plus each predecessor both within 30
+   days of its supersession and not yet confirmed superseded by the consumer's pin. Reading the
+   consumer's pin can only remove a value, never add one. A SHA enters the set only when an exact
+   `v*.*.*` tag of that repository points at the commit, so no branch head or unreleased commit can
+   become a trust target.
+4. Calls `aws cloudformation update-stack --use-previous-template` with the new
+   `TrustedWorkflowRefs`. The service role is already bound, so no role and no template are sent.
+5. Opens or updates an issue on any consumer whose pinned SHA falls inside 7 days of its backstop,
+   skipping with a note where the App is not installed.
+6. Reads each role's live assume-role policy with `iam:GetRole` and diffs it against the set the
+   stack records. A mismatch fails the run and names the role, the unexpected value and the expected
+   one. Reported, never corrected.
+
+## Files
+
+In `TomBorglum/oidc`, created by Phase 1:
+
+| Path | Holds |
+| --- | --- |
+| `aws/baseline.yaml` | The `token.actions.githubusercontent.com` OIDC provider, the CloudFormation service role, the maintenance role and its trust policy |
+| `aws/role.yaml` | The generic per-repository role, trust policy and SSM and KMS inline policy. Names no target |
+| `schema/target.json` | What a `target.yaml` may declare |
+| `targets/dockerhub/target.yaml`, `post-provision`, `scaffold/` | The first profile |
+| `bin/provision`, `bin/teardown` | The workstation commands |
+| `.github/workflows/maintain-trust.yml` | Release-triggered and scheduled stack updates, and the drift diff |
+| `test/fixture-*` | Rendered artefacts the `--dry-run` output is diffed against |
+| `pixi.toml`, `.envrc` | `cfn-lint` and `check-jsonschema` pinned exactly, `use pixi 0.86.0` |
+| `.github/workflows/release-please.yml`, `sonarcloud.yml`, `test.yml`, `.github/dependabot.yml`, `release-please-config.json`, `.release-please-manifest.json`, `sonar-project.properties` | Copied from `TomBorglum/workflows` and adjusted for `TomBorglum_oidc`. The `_` prefix is dropped: it distinguishes an internal workflow from a reusable one in a repository that publishes both, and every workflow here executes |
+| `.github/workflows/update-pixi-dependencies.yml`, `update-direnv-dependencies.yml` | Scheduled callers of the reusable updaters in `TomBorglum/workflows`, which cover the two ecosystems Dependabot has none for. Every input left at its default; both pass `AUTOMATION_APP_CLIENT_ID` and `AUTOMATION_APP_PRIVATE_KEY` |
+
+Scaffolding follows `TomBorglum/workflows`: `main-protection` requiring `Tests pass` and
+`SonarCloud Code Analysis` with no bypass actors, `version-tags` with Integration `6342757` as its
+only bypass actor, `released-versions` with none. `.github/dependabot.yml` keeps the `deps` prefix,
+the `actions` group and the 7-day cooldown; its reasoning about a shared `.github/workflows`
+directory does not apply, since `oidc` publishes no reusable workflow, so that comment is rewritten
+rather than copied. Dependabot's `github-actions` ecosystem is what keeps the `uses:` pin in the two
+updater callers current, so the three exact pins in `pixi.toml` and the one in `.envrc` are reached
+by the updaters and the updaters themselves by Dependabot.
+
+In `TomBorglum/workflows`, Phase 8:
+
+| Path | Change |
+| --- | --- |
+| `docs/docker-hub-publish.md` | §"The AWS objects" loses the policy JSON, the wizard steps and the Access Analyzer notes, and keeps what a caller provides, why `sub` and `job_workflow_ref` are a boundary only together, the rename warning, the claim-dump diagnosis and the verification commands. §"Restricting who can create tags" states what a private repository cannot enforce |
+| `README.md` | Pinning table: `@<sha>` becomes the rule for `docker-hub-publish`, replacing the `@v1.2.3` exception |
+
+`schema/docker-hub-publish.json` and `.github/workflows/docker-hub-publish.yml` are unchanged.
+Renaming either breaks every consumer, since the profile's `workflow-path` names it; Phase 5 asserts
+it still resolves at the pinned SHA.
+
+Authoring rules: `~/.claude/rules/authored-documents.md` for every markdown file, and
+`~/.claude/rules/code-comments.md` for the templates, the shell, the workflow YAML and the JSON
+schema. No departures.
+
+## Verification
+
+Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
+
+1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
+   Unchanged tree: `gh: Not Found (HTTP 404)`.
+2. `gh api repos/TomBorglum/oidc/rulesets --jq '[.[].name] | sort'` prints
+   `["main-protection","released-versions","version-tags"]`. Unchanged tree: `404`, as above.
+3. `pixi run cfn-lint aws/baseline.yaml aws/role.yaml` exits 0 with no finding.
+   Unchanged tree: `cfn-lint not found`, and neither file exists.
+4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
+   a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
+   Unchanged tree: `FileNotFoundError: [Errno 2] No such file or directory: 'schema/target.json'`.
+5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
+   Unchanged tree: no such files.
+6. `grep -ciE 'docker[ -]?hub|dockerhub' aws/role.yaml aws/baseline.yaml
+   .github/workflows/maintain-trust.yml` prints `0` for each file. The core is target-agnostic, and
+   this is what proves it rather than asserts it. Unchanged tree: no such files.
+7. `bin/provision --dry-run --target dockerhub --repo TomBorglum/stock-picker --project
+   stock-picker --region eu-north-1 --var DOCKERHUB_NAMESPACE=tomborglum` renders the trust policy,
+   the inline policy and both scaffold files, and each matches its `test/fixture-*` byte for byte
+   under `diff`. Unchanged tree: no such command.
+8. `grep -cE 'PutRolePolicy|AttachRolePolicy|PutUserPolicy|CreateRole' aws/baseline.yaml` prints
+   `0`. The service role's permanent attachment makes its permission set the boundary, so an added
+   policy-writing action here would silently reopen the escalation path.
+   Unchanged tree: no such file.
+9. `grep -c '"Version": "2012-10-17"' docs/docker-hub-publish.md` prints `0`. Unchanged tree: `2`.
+10. `grep -c 'TomBorglum/oidc' docs/docker-hub-publish.md README.md` prints a non-zero count for
+    each file. Unchanged tree: `docs/docker-hub-publish.md:0 README.md:0`.
+11. `grep -c 'pin it to an exact `@v1.2.3`' README.md` prints `0`. Unchanged tree: `1`.
+12. Judgement: `docs/docker-hub-publish.md` §"The AWS objects" and §"Restricting who can create
+    tags" state that `sub` and `job_workflow_ref` bound the role only together, that renaming the
+    workflow file breaks every caller, how to read the claim dump when the exchange is refused, and
+    what a private repository without rulesets does not guarantee. None of the removed JSON is
+    paraphrased back into prose.
+13. `aws organizations describe-organization --query 'Organization.FeatureSet' --output text` prints
+    `ALL`. Unchanged tree: `Unable to locate credentials`, since no credential is configured on the
+    workstation and the account is in no organization.
+14. `aws iam list-users --query 'length(Users)' --output text`, run against the member account,
+    prints `0`. The permission set is the only way in, and this is what proves no IAM user was
+    created alongside it. Unchanged tree: `Unable to locate credentials`.
+15. `aws sts get-caller-identity --query Arn --output text` prints an
+    `arn:aws:sts::<member-account>:assumed-role/AWSReservedSSO_*` ARN, not an `:user/` one.
+    Unchanged tree: `Unable to locate credentials`.
+
+## Phases
+
+### Phase 1 — Account baseline
+- Status: awaiting gate
+- Kind: feature
+- Deliverable: `TomBorglum/oidc` exists, conforms to this ecosystem's CI, and the shared AWS objects — OIDC provider, CloudFormation service role, maintenance role — deploy from a released template.
+- Complexity: complex — the phase defines the permission surface every later phase assumes, including the role that may write trust policies.
+- Agent: implement-complex
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-1
+- PR: 1 — https://github.com/TomBorglum/oidc/pull/1
+- Scope: Create the repository with `gh repo create TomBorglum/oidc --public`, apply the three rulesets, copy and adjust the release-please, Dependabot, SonarCloud, pixi and direnv scaffolding, wire the two reusable dependency updaters Dependabot cannot cover, write `aws/baseline.yaml` and the README section that deploys it, and move this plan to `plans/automated-oidc-provisioning.md`. Covered by Verification 1, 2, 3, 8.
+- Notes: **Stopped at the thin-phase check: 13 changed files, plan excluded, against a cap of ten. The user then directed that the phase ship as one pull request, so the split below was declined and the work committed at 13 files.** Round trips: 0. Proposed narrower boundary, declined: split this phase in three, each independently shippable and each inside the cap. **1a Toolchain and gates** (7 files) — `.envrc`, `.gitignore`, `pixi.toml`, `pixi.lock`, `.github/workflows/test.yml`, `.github/workflows/sonarcloud.yml`, `sonar-project.properties`. Deliverable: the repository has its validators pinned and both checks `main-protection` requires report, so any pull request can merge. **1b Release automation** (4 files) — `.github/workflows/release-please.yml`, `release-please-config.json`, `.release-please-manifest.json`, `.github/dependabot.yml`, plus creating the `version-tags` ruleset. Deliverable: a merge to `main` cuts a release and dependencies are updated. **1c Account baseline** (2 files) — `aws/baseline.yaml`, `README.md`. Deliverable: the OIDC provider, the CloudFormation service role and the maintenance role deploy from a released template. A two-way split does not fit: toolchain plus release automation is 11 files, and pairing release automation with the AWS baseline groups unrelated work. Verification 3 and 8 move to 1c, Verification 1 and 2 to 1b; 1a carries none of the four and is judged by its own checks reporting.
+  Verified before the stop, by this session: Verification 1 prints `TomBorglum/oidc`; Verification 3, run as `pixi run cfn-lint aws/baseline.yaml` because `aws/role.yaml` is Phase 3's, exits 0 with no finding; Verification 8 prints `0`. Verification 2 prints `["main-protection","released-versions","version-tags"]`. All four pass.
+  All three rulesets applied, matching `TomBorglum/workflows` except `version-tags`' bypass actor, which is `oidc-bot` (`6342757`) rather than `tomborglum-workflows-bot` (`5286825`). A PAT cannot read a privately listed App's id (`GET /apps/oidc-bot` is `404`) or change an installation (`user/installations` is `403`), so both came from the user. `oidc-bot` carries Contents, Pull requests and Issues read/write, which release-please needs for the `autorelease:*` labels. `TomBorglum_oidc` also needs onboarding on SonarCloud, because `main-protection` requires the `SonarCloud Code Analysis` check with no bypass actors.
+  Carried from the implementation, none of it settled by the plan: `release-please.yml` drops the source file's major and minor moving-tag steps and its bot-identity step, since `oidc` publishes no reusable workflow and nothing pins it by a moving tag; the service role's trust policy carries no `aws:SourceAccount` condition, because a stack's service role is always in the stack's own account and a condition on a key CloudFormation may not supply would deny every operation; `cfn-lint` is pinned `==1.64.0` and `check-jsonschema` `==0.40.0`. Two permission-surface questions are deferred to the phase that meets them: an `IMPORT` change set may need `iam:GetRolePolicy` and `iam:ListRolePolicies` on the service role if CloudFormation reads the imported role's inline policy, which is Phase 3's to settle; and the maintenance role already carries the `iam:GetRole` that Phase 7's Scope says Phase 7 adds, so that clause of Phase 7 is already satisfied.
+  Added at the gate, on the user's instruction: `update-pixi-dependencies.yml` and `update-direnv-dependencies.yml`, scheduled Monday and Tuesday so their pull requests do not open together, both calling `TomBorglum/workflows` at `b1fc1cea3e9a178c4920991f22a661d8238d7d86` (`v2.1.1`, confirmed still newest). Without them nothing moved `cfn-lint ==1.64.0`, `check-jsonschema ==0.40.0` or `use pixi 0.86.0`, and `pixi.toml`'s comment named an updater the repository did not call. This takes the phase to 15 changed files, plan excluded; Decision "Phase 1 breadth" records the 13 the user ruled on.
+  Dropped at the gate, on the user's instruction: the `shellcheck ==0.11.0` pin, and `pixi.lock` re-locked with `pixi lock`. SonarCloud's Shell analyzer covers Bash and POSIX Shell and is not Enterprise-gated, confirmed against its language documentation, and no other repository in this ecosystem pins `shellcheck`. Verification 4 was the `shellcheck` step and now carries `check-jsonschema --check-metaschema`, which keeps the numbering and every `Covered by Verification …` citation valid; `check-jsonschema ==0.40.0` was already pinned, so nothing was added for it here. The CI job that runs it belongs to Phase 3, which is the first phase where `schema/target.json` exists. `pixi run cfn-lint aws/baseline.yaml` and `pixi run check-jsonschema --version` both exit 0 against the re-locked environment.
+  Renamed at the gate, on the user's instruction: the three workflows lose the `_` prefix the copies carried. It marks an internal workflow in a repository that publishes reusable ones too, which `oidc` does not. No status check context changes, because `main-protection` requires the job `name:` `Tests pass` and SonarCloud's own `SonarCloud Code Analysis`, neither derived from a filename.
+
+### Phase 2 — Account and operator identity
+- Status: not started
+- Kind: —
+- Deliverable: a dedicated member account holds the baseline, and the operator reaches it with short-lived credentials from IAM Identity Center rather than an access key.
+- Complexity: —
+- Agent: —
+- Gate: runbook
+- Branch: docs/automated-oidc-provisioning-phase-2
+- PR: —
+- Scope: Performed in the AWS console and with the AWS CLI, which is already `aws-cli/2.31.35` on the workstation and so supports `configure sso`. Creates and changes nothing in this repository. Covered by Verification 13, 14, 15.
+- Steps:
+  1. Create an AWS Organization from the account that holds today's hand-provisioned objects, with all features enabled. That account becomes the management account.
+  2. Enable an organization instance of IAM Identity Center in the management account. Record the Region: an instance cannot be moved, only deleted and recreated.
+  3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
+  4. Create a permission set granting what the baseline deploy and `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`, `DeleteStack`, `DescribeStacks`, `DescribeStackEvents`, `CreateChangeSet`, `DescribeChangeSet`, `ExecuteChangeSet`; `iam:CreateOpenIDConnectProvider`, `CreateRole`, `PutRolePolicy`, `GetRole`, `GetRolePolicy`, `DeleteRole`, `DeleteRolePolicy`, `PassRole`; `ssm:PutParameter`, `GetParameter`, `DeleteParameter`; `kms:DescribeKey`. Assign it to your user for the member account alone.
+  5. Configure a CLI profile with `aws configure sso` and confirm Verification 15 names the permission set's role in the member account.
+  6. Deploy `aws/baseline.yaml` into the member account under that profile, with the command `README.md` gives.
+  7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
+  8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or Identity Center.
+- Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
+
+### Phase 3 — Generic role provisioning
+- Status: not started
+- Kind: feature
+- Deliverable: any repository can be given a role that trusts one SHA-pinned reusable workflow and reads the SSM parameters a target declares, with no target built yet.
+- Complexity: complex — composes a trust policy that is the whole security boundary, and handles a credential.
+- Agent: implement-complex
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-3
+- PR: —
+- Scope: `aws/role.yaml`, `schema/target.json` carrying `"$schema": "https://json-schema.org/draft/2020-12/schema"`, `bin/provision` steps 1 to 6, `bin/teardown`, and the `test/fixture-*` files for the trust and inline policies. Adds a `Schemas` job to `.github/workflows/test.yml` running Verification 4, and extends `tests-pass`'s `needs:` and its env assertions to it — a job left out of `needs` reports its own context but does not gate the merge, since `Tests pass` is the only context `main-protection` requires. Covered by Verification 3, 4, 5, 6, 7.
+- Notes: —
+
+### Phase 4 — Docker Hub target
+- Status: not started
+- Kind: feature
+- Deliverable: one command takes a repository from nothing to publishable on Docker Hub, with repository visibility set before the first push.
+- Complexity: standard
+- Agent: implement-standard
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-4
+- PR: —
+- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 10 and their fixtures. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7.
+- Notes: —
+
+### Phase 5 — Trust maintenance
+- Status: not started
+- Kind: feature
+- Deliverable: a release of a target's workflow repository reaches every consumer's trust policy without intervention, and superseded commits leave it.
+- Complexity: complex — writes the security boundary from CI, under the narrow role Phase 1 created.
+- Agent: implement-complex
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-5
+- PR: —
+- Scope: `maintain-trust.yml` steps 1 to 4, the released-SHA validation, the trusted-set computation with its fixtures, and the assertion that each stack's `WorkflowPath` still resolves at the pinned SHA. Covered by Verification 3, 4, 6.
+- Notes: —
+
+### Phase 6 — Expiry reporting
+- Status: not started
+- Kind: feature
+- Deliverable: a consumer lagging within 7 days of its backstop is told so in its own repository, before a release is refused.
+- Complexity: standard
+- Agent: implement-standard
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-6
+- PR: —
+- Scope: `maintain-trust.yml` step 5, the issue body, the App-not-installed skip, and the fixtures for 25 and 31 days. Covered by Verification 3, 4.
+- Notes: —
+
+### Phase 7 — Drift detection
+- Status: not started
+- Kind: feature
+- Deliverable: a trust policy changed outside the pipeline is reported within a day, naming the role and both values.
+- Complexity: standard
+- Agent: implement-standard
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-7
+- PR: —
+- Scope: `maintain-trust.yml` step 6, `iam:GetRole` added to the maintenance role in `aws/baseline.yaml`, and fixtures for a matching and a diverged policy. Covered by Verification 3, 4, 8.
+- Notes: —
+
+### Phase 8 — Documentation in workflows
+- Status: not started
+- Kind: docs
+- Deliverable: a reader of `TomBorglum/workflows` learns what the workflow requires, why the trust conditions are shaped as they are, and where the objects are provisioned, with no superseded runbook left to follow.
+- Complexity: standard
+- Agent: implement-standard
+- Gate: PR
+- Branch: docs/automated-oidc-provisioning-phase-8
+- PR: —
+- Scope: Rewrite `docs/docker-hub-publish.md` §"The AWS objects" and §"Restricting who can create tags", and `README.md`'s pinning table. §"Restricting who can create tags" states what `sub` does and does not bound: it keeps other contexts in the same repository away from the role, and where a ruleset restricts tag creation it also keeps a writer away from release authority, which a private repository on a free plan cannot do. Opens its pull request in `TomBorglum/workflows`; its plan status commit goes to `TomBorglum/oidc`. Covered by Verification 9, 10, 11, 12.
+- Notes: —
+
+## Out of scope
+
+- Any provider but AWS. The layout admits a sibling directory; nothing is built for one.
+- Any target but Docker Hub. The profile mechanism admits more; only `targets/dockerhub/` is built.
+- A target needing native AWS permissions rather than a brokered credential, such as pushing to ECR.
+  `aws/role.yaml` grants SSM reads and KMS decrypt, which is the shape of standing in for a provider
+  that has no OIDC. A different grant is a different template.
+- Replacing the AWS hop. Docker Hub supports no OIDC for personal accounts; if that changes, the
+  provider directory and the per-repository role both become unnecessary.
+- Changing `.github/workflows/docker-hub-publish.yml` or `schema/docker-hub-publish.json`.
+- The provenance `mode=max` concern for private callers, which `docs/docker-hub-publish.md` already
+  records.
+- Migrating already-provisioned consumers. `bin/provision` is idempotent and converges an existing
+  stack, so migration is running it against the member account; step 6 rewrites the consumer's role
+  ARN variable with it. No separate path is built.
+- Retiring the hand-provisioned provider, roles and SSM parameters left in the management account
+  once consumers have moved. A separate plan, and it cannot start until the migration above has.
+- Docker Hub's account-scoped personal access tokens. A personal-account token's scope is the
+  account, so any role reading one can push anywhere in that namespace. A Docker Hub limitation, not
+  an OIDC one; separate paths per project are available without being enforced.
+- The number of approving reviews `TomBorglum/oidc` requires to merge. Repository access control,
+  not a trust-policy concern.
+- Alerting outside AWS's always-free tier. CloudTrail trails, EventBridge delivery of API-call
+  events and SNS beyond its free allowance are excluded by the free-forever constraint; the daily
+  reconcile covers the one signal that matters without them.
+
+## Open questions
+
+None.
