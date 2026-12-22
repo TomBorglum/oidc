@@ -395,24 +395,35 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
      1. Confirm the account belongs to no organization. `https://console.aws.amazon.com/organizations/v2`
         shows the introduction page for a standalone account and an accounts list for one that is
         already a member. An account in an organization cannot create one.
-     2. Sign in to that account and open the Organizations console. Organizations is a global
-        service with its endpoint in `us-east-1`, so the console's Region selector does not apply.
-     3. Choose **Create an organization**. That button is all features. The **consolidated billing
+     2. Sign in to that account as an IAM user holding `organizations:CreateOrganization`,
+        `iam:CreateServiceLinkedRole`, `organizations:EnablePolicyType`,
+        `organizations:CreatePolicy` and `organizations:AttachPolicy`. The call itself needs the
+        first two, and `iam:CreateServiceLinkedRole` restricts to the
+        `organizations.amazonaws.com` service principal. The last three are the console's, for the
+        default security controls substep 6 keeps. `AdministratorAccess` covers all five. Check
+        `IAM` > `Users` in that account before starting. Where it has no such IAM user, sign in as
+        its root user: creating an organization is not among the tasks AWS reserves to root, so
+        this is a fallback for a one-time setup action rather than the intended path. A
+        pre-existing IAM user here is outside this plan, and Verification 14 counts users in the
+        member account alone, so one does not fail it.
+     3. Open the Organizations console. Organizations is a global service with its endpoint in
+        `us-east-1`, so the console's Region selector does not apply.
+     4. Choose **Create an organization**. That button is all features. The **consolidated billing
         features** link beside it creates the other feature set, and converting afterwards needs
         every member account to accept a handshake. A wrong choice is undone on the console's
         **Settings** page with **Delete organization**, which is clean only while the organization
         holds no member account.
-     4. Verify the management account's email address within 24 hours, if Organizations sends a
+     5. Verify the management account's email address within 24 hours, if Organizations sends a
         verification mail. An account that verified before is not asked again. Verification gates
-        inviting an existing account, not creating one, so step 3 does not wait on it.
-     5. Leave the service control policy Organizations attaches to the root in place. It stops a
+        inviting an existing account, not creating one, so runbook step 3 does not wait on it.
+     6. Leave the service control policy Organizations attaches to the root in place. It stops a
         member account leaving the organization and closing itself.
-     6. Record the organization id, which starts `o-`.
-     7. Enable MFA on the management account's root user. That root user can create, change and
+     7. Record the organization id, which starts `o-`.
+     8. Enable MFA on the management account's root user. That root user can create, change and
         delete every object this plan provisions, and no service control policy restricts the
         management account.
-     8. Expect no charge. The management account becomes the payer for every member account, and
-        the payment method already on it covers the account step 3 creates.
+     9. Expect no charge. The management account becomes the payer for every member account, and
+        the payment method already on it covers the account runbook step 3 creates.
   2. Enable an organization instance of IAM Identity Center in the management account. Record the Region: an instance cannot be moved, only deleted and recreated.
   3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
   4. Create two permission sets and assign each to your user for one account.
