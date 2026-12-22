@@ -24,9 +24,10 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_NAMED_IAM
 ```
 
-Deploying it needs credentials that may create an OIDC provider and named IAM roles, which
-are the operator's own and never a role in this account. An AWS account federates with one
-provider per issuer, so an account already trusting
+Deploying it needs credentials that may create an OIDC provider and named IAM roles. They
+are the operator's own, assumed through an IAM Identity Center permission set and
+short-lived. No role a workflow can assume carries them, and no access key is issued. An
+AWS account federates with one provider per issuer, so an account already trusting
 `token.actions.githubusercontent.com` imports the existing provider into the stack instead
 of deploying over it.
 

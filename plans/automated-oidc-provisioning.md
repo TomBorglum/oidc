@@ -384,7 +384,7 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   6. Deploy `aws/baseline.yaml` into the member account under that profile, with the command `README.md` gives.
   7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
   8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or Identity Center.
-- Notes: `README.md`'s account-baseline section says the deploy credentials are "the operator's own and never a role in this account". An Identity Center permission set is an IAM role in the member account, so that clause needs rewording to say what it means — never a role CI can reach. Phase 1 shipped it and no phase owns `oidc`'s README afterwards.
+- Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
 - Status: not started
