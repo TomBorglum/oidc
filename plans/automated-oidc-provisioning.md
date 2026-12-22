@@ -477,6 +477,11 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   payment method must be supplied first, or the call fails with `ConstraintViolationException`.
   Closing the member account instead imposes a 90-day post-closure period before the organization can
   be deleted.
+- Progress: runbook step 1 is done. The organization exists with the management account alone in
+  the root organizational unit, created by the account's existing administrator IAM user rather
+  than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set needs
+  no correction. Outstanding in step 1: the management account's email verification, confirming the
+  default SCP on the root, and MFA on the root user. Step 3 remains the first irreversible step.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
