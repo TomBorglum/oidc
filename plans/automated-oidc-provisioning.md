@@ -63,6 +63,7 @@ further mechanics:
 | Schema validation | `check-jsonschema` in CI for both the schema and its instances, and a `# yaml-language-server: $schema=` modeline in each `target.yaml` | A schema that is not a valid schema accepts anything, so the metaschema check is what makes the instance check mean something. The modeline is how `workflows` gives `.github/fixtures/docker-hub-publish.yml` completion, and it reaches any editor driving `yaml-language-server` rather than Zed alone |
 | Verification 13's credential | A second Identity Center permission set, `organizations:DescribeOrganization` alone, assigned to the management account | The provisioning permission set reaches the member account only, so the organization's feature set is unreadable from it. A read-only set keeps the check on short-lived credentials and keeps the management account's root user out of routine use. `iam:ListUsers` stays in the provisioning set, because Verification 14 reads the member account |
 | Identity Center Region | `eu-north-1` | The instance cannot be moved, only deleted and recreated, so the choice is permanent. Nearest Region to the operator, and the one Verification 7 already names for a stack deployment |
+| Member account root access | Centralized root access enabled on the organization, both capabilities, with no delegated administrator | An account created through Organizations has no root password, but the forgot-password flow could create one from the root email alias, with no MFA to pass. The mailbox was therefore an unbounded path into the account that holds every `gha-*-release` role and the CloudFormation service role, bypassing the trust policies, the service role's withheld `iam:PutRolePolicy` and the import that keeps it withheld. Nothing in the account lists the gap and `iam:ListUsers` reads `0` either way, so no verification in this plan would have caught it. A delegated administrator is withheld because the only member account is the one being protected, and delegating to it would give it root authority over the organization |
 | Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
@@ -486,17 +487,12 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         `OrganizationAccountAccessRole`, which is how the management account reaches the new
         account before a permission set exists. Record the account id and the alias.
      2. Enable centralized root access from the management account, in IAM under **Root access
-        management**, taking both root credentials management and privileged root actions. Leave
-        the delegated administrator empty: the only member account is the one holding the roles
-        GitHub Actions can assume, and delegating to it would give that account root authority
-        over the organization, inverting the boundary this plan builds. The member account's root
-        user credentials then read `Not present`, and nothing is deleted: an account created
-        through Organizations has no root password, and the forgot-password flow was the only way
-        to create one. Enabling root credentials management is what blocks that flow, so no
-        credential with complete access to the account can come into existence outside the
-        boundary. Re-enabling a member account's root credentials is itself a privileged action,
-        so the step is reversible. `sts:AssumeRoot` cannot be called with root credentials, so the
-        administrator IAM user performs any such action.
+        management**, taking both root credentials management and privileged root actions, and
+        leaving the delegated administrator empty. The member account's root user credentials read
+        `Not present` before and after, and nothing is deleted: the enable is what blocks the
+        forgot-password flow from creating one. Re-enabling a member account's root credentials is
+        itself a privileged action, so the step is reversible. `sts:AssumeRoot` cannot be called
+        with root credentials, so the administrator IAM user performs any such action.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
         `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
