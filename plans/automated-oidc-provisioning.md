@@ -486,15 +486,17 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         `OrganizationAccountAccessRole`, which is how the management account reaches the new
         account before a permission set exists. Record the account id and the alias.
      2. Enable centralized root access from the management account, in IAM under **Root access
-        management**, taking both root credentials management and privileged root actions. Then
-        delete the member account's root password, access keys, signing certificates and MFA
-        device. Until that is done the account holds a credential with complete access to it,
-        recoverable by whoever reads the alias, and outside the boundary the rest of this plan
-        builds. An account created after the feature is enabled carries no root credentials; this
-        one is created before it, so its credentials exist and are deleted explicitly.
-        `sts:AssumeRoot` cannot be called with root credentials, so the administrator IAM user
-        performs the deletion. Deleting and re-enabling member root credentials are themselves
-        privileged actions, so the step is reversible.
+        management**, taking both root credentials management and privileged root actions. Leave
+        the delegated administrator empty: the only member account is the one holding the roles
+        GitHub Actions can assume, and delegating to it would give that account root authority
+        over the organization, inverting the boundary this plan builds. The member account's root
+        user credentials then read `Not present`, and nothing is deleted: an account created
+        through Organizations has no root password, and the forgot-password flow was the only way
+        to create one. Enabling root credentials management is what blocks that flow, so no
+        credential with complete access to the account can come into existence outside the
+        boundary. Re-enabling a member account's root credentials is itself a privileged action,
+        so the step is reversible. `sts:AssumeRoot` cannot be called with root credentials, so the
+        administrator IAM user performs any such action.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
         `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
@@ -543,7 +545,9 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   root email has to be unique and the alias bought nothing.
   Step 3 is done. The member account is named for its purpose and carries a `+` alias as its root
   email, the management account's address being taken. Its id stays outside the repository, as
-  step 7 requires. The organization is past the clean abandonment point the Abort note describes.
+  step 7 requires. Its root user credentials read `Not present` before and after substep 3.2, which
+  enables centralized root access with both capabilities and no delegated administrator. The
+  organization is past the clean abandonment point the Abort note describes.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
