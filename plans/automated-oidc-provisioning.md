@@ -477,7 +477,10 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         Runbook step 4 assigns the permission sets to this user. It is a separate identity from the
         administrator IAM user the console is signed in as, and from the root user.
      7. Turn MFA on for that directory. The account's root and IAM user MFA does not reach it.
-  3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
+  3. Create a member account for this plan's objects. Its root email address must be one no
+     other AWS account uses, so the management account's address cannot be reused; a Gmail `+`
+     alias is distinct to AWS and delivers to the same mailbox. Record the account id and the
+     alias, which is the account's recovery address. The management account keeps no workload.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
         `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
@@ -504,12 +507,22 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   payment method must be supplied first, or the call fails with `ConstraintViolationException`.
   Closing the member account instead imposes a 90-day post-closure period before the organization can
   be deleted.
-- Progress: runbook step 1 is done. The organization exists with the management account alone in
-  the root organizational unit, created by the account's existing administrator IAM user rather
-  than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set needs
-  no correction. The email is verified, the root carries `FullAWSAccess` with the default
+- Progress: runbook steps 1 and 2 are done. The organization exists with the management account
+  alone in the root organizational unit, created by the account's existing administrator IAM user
+  rather than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set
+  needs no correction. The email is verified, the root carries `FullAWSAccess` with the default
   `DenyLeaveAndCloseAccount`, and the root user and the administrator IAM user both already hold
-  MFA. Step 1 is complete but for substep 10, the billing check a day after. Step 3 remains the
+  MFA. Step 1 is complete but for substep 10, the billing check a day after.
+  Step 2 enabled a single-Region organization instance in `eu-north-1` with no additional Region.
+  The Enable page carried no instance-type control and no account-instance link, so substep 4's
+  check is read from the absence of the choice: from the management account of an existing
+  organization the organization instance is the only kind the console will create. Permission set
+  support and the primary Region are both marked unchangeable later. The portal URL and the Region
+  are recorded outside the repository, as substep 5 requires. The directory user carries the same
+  email address as the root and administrator IAM users, which the identity store permits because
+  it enforces uniqueness within itself alone. MFA is always-on, device registration is required at
+  sign in, and emailed verification codes are left unselected, because that mailbox also receives
+  root-account recovery mail and an emailed code from it is not a second factor. Step 3 remains the
   first irreversible step.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
