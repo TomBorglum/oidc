@@ -477,10 +477,24 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         Runbook step 4 assigns the permission sets to this user. It is a separate identity from the
         administrator IAM user the console is signed in as, and from the root user.
      7. Turn MFA on for that directory. The account's root and IAM user MFA does not reach it.
-  3. Create a member account for this plan's objects. Its root email address must be one no
-     other AWS account uses, so the management account's address cannot be reused; a Gmail `+`
-     alias is distinct to AWS and delivers to the same mailbox. Record the account id and the
-     alias, which is the account's recovery address. The management account keeps no workload.
+  3. Create a member account for this plan's objects and remove its root credentials. The
+     management account keeps no workload.
+     1. Create the account from the Organizations console, under **Add an AWS account** >
+        **Create an AWS account**. Its root email address must be one no other AWS account uses,
+        so the management account's address cannot be reused; a Gmail `+` alias is distinct to AWS
+        and delivers to the same mailbox. Leave the IAM role name at
+        `OrganizationAccountAccessRole`, which is how the management account reaches the new
+        account before a permission set exists. Record the account id and the alias.
+     2. Enable centralized root access from the management account, in IAM under **Root access
+        management**, taking both root credentials management and privileged root actions. Then
+        delete the member account's root password, access keys, signing certificates and MFA
+        device. Until that is done the account holds a credential with complete access to it,
+        recoverable by whoever reads the alias, and outside the boundary the rest of this plan
+        builds. An account created after the feature is enabled carries no root credentials; this
+        one is created before it, so its credentials exist and are deleted explicitly.
+        `sts:AssumeRoot` cannot be called with root credentials, so the administrator IAM user
+        performs the deletion. Deleting and re-enabling member root credentials are themselves
+        privileged actions, so the step is reversible.
   4. Create two permission sets and assign each to your user for one account.
      1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
         `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
@@ -506,7 +520,8 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   of the standalone information that removal needs: a support plan, verified contact details and a
   payment method must be supplied first, or the call fails with `ConstraintViolationException`.
   Closing the member account instead imposes a 90-day post-closure period before the organization can
-  be deleted.
+  be deleted. Supplying that standalone information needs a root sign-in, so substep 3.2's deletion
+  has to be undone first by re-enabling the member account's root credentials.
 - Progress: runbook steps 1 and 2 are done. The organization exists with the management account
   alone in the root organizational unit, created by the account's existing administrator IAM user
   rather than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set
