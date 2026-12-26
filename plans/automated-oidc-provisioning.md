@@ -523,8 +523,12 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   alone, so the address the root and administrator IAM users hold would also have been accepted.
   MFA is always-on, device registration is required at
   sign in, and emailed verification codes are left unselected, because that mailbox also receives
-  root-account recovery mail and an emailed code from it is not a second factor. Step 3 remains the
-  first irreversible step.
+  root-account recovery mail and an emailed code from it is not a second factor. The directory
+  user's address was afterwards changed to the operator's plain mailbox, since only an AWS account
+  root email has to be unique and the alias bought nothing.
+  Step 3 is done. The member account is named for its purpose and carries a `+` alias as its root
+  email, the management account's address being taken. Its id stays outside the repository, as
+  step 7 requires. The organization is past the clean abandonment point the Abort note describes.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
