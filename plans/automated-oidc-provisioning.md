@@ -518,9 +518,10 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   check is read from the absence of the choice: from the management account of an existing
   organization the organization instance is the only kind the console will create. Permission set
   support and the primary Region are both marked unchangeable later. The portal URL and the Region
-  are recorded outside the repository, as substep 5 requires. The directory user carries the same
-  email address as the root and administrator IAM users, which the identity store permits because
-  it enforces uniqueness within itself alone. MFA is always-on, device registration is required at
+  are recorded outside the repository, as substep 5 requires. The directory user carries a `+`
+  alias of the operator's mailbox; the identity store enforces email uniqueness within itself
+  alone, so the address the root and administrator IAM users hold would also have been accepted.
+  MFA is always-on, device registration is required at
   sign in, and emailed verification codes are left unselected, because that mailbox also receives
   root-account recovery mail and an emailed code from it is not a second factor. Step 3 remains the
   first irreversible step.
