@@ -61,6 +61,9 @@ further mechanics:
 | Operator identity | An AWS Organization with an organization instance of IAM Identity Center, a dedicated member account for this plan's objects, and a permission set scoped to provisioning. No IAM user is created and no access key is issued | IAM's guidance is that human users federate for temporary credentials and that IAM users are for cases federation does not cover. The workstation holds `iam:CreateRole` and `iam:PutRolePolicy` by design, so it is the most privileged identity in the system and the one least suited to a static key. Organizations and Identity Center carry no charge |
 | Shell validation | SonarCloud's Shell analyzer alone; no `shellcheck` pin | It analyses Bash and POSIX Shell, is not Enterprise-gated, and `sonar.sources=.` already reaches `bin/`. No other repository in this ecosystem pins `shellcheck`, `workflows` included, which carries more shell than this one will. The trade accepted: Sonar's shell rules are fewer and less idiom-specific than ShellCheck's |
 | Schema validation | `check-jsonschema` in CI for both the schema and its instances, and a `# yaml-language-server: $schema=` modeline in each `target.yaml` | A schema that is not a valid schema accepts anything, so the metaschema check is what makes the instance check mean something. The modeline is how `workflows` gives `.github/fixtures/docker-hub-publish.yml` completion, and it reaches any editor driving `yaml-language-server` rather than Zed alone |
+| Verification 13's credential | A second Identity Center permission set, `organizations:DescribeOrganization` alone, assigned to the management account | The provisioning permission set reaches the member account only, so the organization's feature set is unreadable from it. A read-only set keeps the check on short-lived credentials and keeps the management account's root user out of routine use. `iam:ListUsers` stays in the provisioning set, because Verification 14 reads the member account |
+| Identity Center Region | `eu-north-1` | The instance cannot be moved, only deleted and recreated, so the choice is permanent. Nearest Region to the operator, and the one Verification 7 already names for a stack deployment |
+| Member account root access | Centralized root access enabled on the organization, both capabilities, with no delegated administrator | An account created through Organizations has no root password, but the forgot-password flow could create one from the root email alias, with no MFA to pass. The mailbox was therefore an unbounded path into the account that holds every `gha-*-release` role and the CloudFormation service role, bypassing the trust policies, the service role's withheld `iam:PutRolePolicy` and the import that keeps it withheld. Nothing in the account lists the gap and `iam:ListUsers` reads `0` either way, so no verification in this plan would have caught it. A delegated administrator is withheld because the only member account is the one being protected, and delegating to it would give it root authority over the organization |
 | Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
@@ -91,7 +94,10 @@ organization instance afterwards.
 Nothing here leaves the always-free tier. Organizations and Identity Center carry no charge, and
 IAM, STS, CloudFormation on `AWS::*` resources, SSM Parameter Store Standard and the `alias/aws/ssm`
 managed key are free in perpetuity rather than for twelve months, so no allowance is consumed and
-none has to be apportioned across the organization's accounts.
+none has to be apportioned across the organization's accounts. Apportionment is the thing to rule
+out, because AWS applies the free tier to an organization's total usage rather than to each account:
+a quota-based tier would be shared, and an unmetered one cannot be drawn down. Consolidated billing
+itself carries no fee.
 
 ### What the trust policy becomes
 
@@ -347,8 +353,8 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
     workflow file breaks every caller, how to read the claim dump when the exchange is refused, and
     what a private repository without rulesets does not guarantee. None of the removed JSON is
     paraphrased back into prose.
-13. `aws organizations describe-organization --query 'Organization.FeatureSet' --output text` prints
-    `ALL`. Unchanged tree: `Unable to locate credentials`, since no credential is configured on the
+13. `aws organizations describe-organization --query 'Organization.FeatureSet' --output text`,
+    run under the organization-read profile, prints `ALL`. Unchanged tree: `Unable to locate credentials`, since no credential is configured on the
     workstation and the account is in no organization.
 14. `aws iam list-users --query 'length(Users)' --output text`, run against the member account,
     prints `0`. The permission set is the only way in, and this is what proves no IAM user was
@@ -378,24 +384,166 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   Renamed at the gate, on the user's instruction: the three workflows lose the `_` prefix the copies carried. It marks an internal workflow in a repository that publishes reusable ones too, which `oidc` does not. No status check context changes, because `main-protection` requires the job `name:` `Tests pass` and SonarCloud's own `SonarCloud Code Analysis`, neither derived from a filename.
 
 ### Phase 2 — Account and operator identity
-- Status: not started
+- Status: awaiting gate
 - Kind: —
 - Deliverable: a dedicated member account holds the baseline, and the operator reaches it with short-lived credentials from IAM Identity Center rather than an access key.
 - Complexity: —
 - Agent: —
 - Gate: runbook
 - Branch: docs/automated-oidc-provisioning-phase-2
-- PR: —
+- PR: 4 — https://github.com/TomBorglum/oidc/pull/4
 - Scope: Performed in the AWS console and with the AWS CLI, which is already `aws-cli/2.31.35` on the workstation and so supports `configure sso`. Creates and changes nothing in this repository. Covered by Verification 13, 14, 15.
 - Steps:
-  1. Create an AWS Organization from the account that holds today's hand-provisioned objects, with all features enabled. That account becomes the management account.
-  2. Enable an organization instance of IAM Identity Center in the management account. Record the Region: an instance cannot be moved, only deleted and recreated.
-  3. Create a member account for this plan's objects. Record its account id. The management account keeps no workload.
-  4. Create a permission set granting what the baseline deploy and `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`, `DeleteStack`, `DescribeStacks`, `DescribeStackEvents`, `CreateChangeSet`, `DescribeChangeSet`, `ExecuteChangeSet`; `iam:CreateOpenIDConnectProvider`, `CreateRole`, `PutRolePolicy`, `GetRole`, `GetRolePolicy`, `DeleteRole`, `DeleteRolePolicy`, `PassRole`; `ssm:PutParameter`, `GetParameter`, `DeleteParameter`; `kms:DescribeKey`. Assign it to your user for the member account alone.
-  5. Configure a CLI profile with `aws configure sso` and confirm Verification 15 names the permission set's role in the member account.
-  6. Deploy `aws/baseline.yaml` into the member account under that profile, with the command `README.md` gives.
+  1. Create an AWS Organization from the account that holds today's hand-provisioned objects, with
+     all features enabled. That account becomes the management account. Performed in the console:
+     the CLI path needs a credential in that account, which the workstation does not hold. The
+     account only gains objects: the `AWSServiceRoleForOrganizations` service-linked role, service
+     control policies enabled on the root, and a default SCP attached there. The existing OIDC
+     provider, roles, SSM parameters and IAM user are unmodified, and the publishing they serve
+     keeps working. That default SCP cannot reach them: an SCP never applies to the management
+     account, and the policy's two controls stop a member account leaving the organization and
+     closing itself.
+     1. Confirm the account belongs to no organization. `https://console.aws.amazon.com/organizations/v2`
+        shows the introduction page for a standalone account and an accounts list for one that is
+        already a member. An account in an organization cannot create one.
+     2. Sign in to that account as its existing administrator IAM user, the one that created
+        today's hand-provisioned objects. Nothing is created by hand in this step. The console
+        creates the organization, AWS creates the `AWSServiceRoleForOrganizations` service-linked
+        role, and Organizations creates and attaches the default SCP. The sign-in identity has to
+        hold five permissions for that to succeed: `organizations:CreateOrganization` and
+        `iam:CreateServiceLinkedRole` for the call, and `organizations:EnablePolicyType`,
+        `organizations:CreatePolicy` and `organizations:AttachPolicy` for the default security
+        controls substep 6 keeps. `AdministratorAccess` covers all five, so the list is what
+        diagnoses an access-denied failure rather than work to do. That IAM user is outside this
+        plan's inventory, and Verification 14 counts users in the member account alone, so it does
+        not fail it.
+
+        The console's top-right account menu names the signed-in identity, on a second line under
+        the account name and id. An IAM user's name appears there; a root session shows no such
+        line. Running
+        `aws sts get-caller-identity --query Arn --output text` in CloudShell settles it, printing
+        an `:user/` ARN or a `:root` one. Either identity creates the same organization, with the
+        same feature set, service-linked role and default SCP, so a session that turns out to be
+        root is a preference to correct rather than a result to undo.
+     3. Open the Organizations console. Organizations is a global service with its endpoint in
+        `us-east-1`, so the console's Region selector does not apply.
+     4. Choose **Create an organization**. That button is all features, and the panel's own text
+        under it says so. The **consolidated billing features** link below the button creates the
+        other feature set, and converting afterwards needs every member account to accept a
+        handshake. The page that follows lists the AWS accounts, holding this account alone in the
+        root organizational unit. A wrong choice is undone on the console's
+        **Settings** page with **Delete organization**, which is clean only while the organization
+        holds no member account.
+     5. Verify the management account's email address within 24 hours, if Organizations sends a
+        verification mail. An account that verified before is not asked again. Verification gates
+        inviting an existing account, not creating one, so runbook step 3 does not wait on it.
+     6. Leave the service control policy Organizations attaches to the root in place. It stops a
+        member account leaving the organization and closing itself. `aws organizations list-roots`
+        reports `SERVICE_CONTROL_POLICY` as `ENABLED`, and
+        `aws organizations list-policies-for-target --target-id <root id> --filter
+        SERVICE_CONTROL_POLICY` lists what is attached, `FullAWSAccess` among it. The substep
+        confirms and changes nothing, and an absent leave-and-close policy breaks nothing: no part
+        of this plan rests on an SCP, whose reach is the member accounts rather than the trust
+        policy that is the actual boundary.
+     7. Confirm the feature set before going further, from CloudShell in this account:
+        `aws organizations describe-organization --query 'Organization.FeatureSet' --output text`
+        prints `ALL`. This is Verification 13's evidence, and taking it here rather than after
+        step 4 is what makes it actionable: `CONSOLIDATED_BILLING` is corrected by deleting the
+        organization and repeating substep 4, which costs nothing while no member account exists.
+     8. Record the organization id, which starts `o-`, and the root organizational unit id, which
+        starts `r-`. Both stay outside this repository, as the member account id does.
+     9. Enable MFA on the management account's root user. That root user can create, change and
+        delete every object this plan provisions, and no service control policy restricts the
+        management account. `aws iam get-account-summary --query 'SummaryMap.AccountMFAEnabled'`
+        returns `1` where it is already on. Assigning a device requires signing in as the root
+        user; an administrator IAM user cannot do it on root's behalf.
+     10. Expect no charge. The management account becomes the payer for every member account, and
+        the payment method already on it covers the account runbook step 3 creates.
+  2. Enable an organization instance of IAM Identity Center in the management account. Record the
+     Region: an instance cannot be moved, only deleted and recreated. Identity Center brings its own
+     identity store, whose MFA configuration is separate from the account's root and IAM user MFA,
+     so neither one satisfies the other.
+     1. Set the console's Region selector to `eu-north-1` before opening the service. The instance
+        is created in whichever Region is current at that moment, and everything it holds — users,
+        groups, permission sets and assignments — is stored there.
+     2. Open the IAM Identity Center console, signed in to the management account as the
+        administrator IAM user.
+     3. Where a single-Region or multi-Region instance choice appears, take single-Region. Nothing
+        in this plan reads Identity Center from a second Region.
+     4. Choose **Enable**. Called from the management account of an existing organization, this
+        creates the organization instance, of which a management account holds at most one.
+     5. Record the AWS access portal URL, of the form `https://d-xxxxxxxxxx.awsapps.com/start`,
+        alongside the Region. Runbook step 5 passes both to `aws configure sso`.
+     6. Create a user in the Identity Center directory, which is the default identity source.
+        Runbook step 4 assigns the permission sets to this user. It is a separate identity from the
+        administrator IAM user the console is signed in as, and from the root user.
+     7. Turn MFA on for that directory. The account's root and IAM user MFA does not reach it.
+  3. Create a member account for this plan's objects and remove its root credentials. The
+     management account keeps no workload.
+     1. Create the account from the Organizations console, under **Add an AWS account** >
+        **Create an AWS account**. Its root email address must be one no other AWS account uses,
+        so the management account's address cannot be reused; a Gmail `+` alias is distinct to AWS
+        and delivers to the same mailbox. Leave the IAM role name at
+        `OrganizationAccountAccessRole`, which is how the management account reaches the new
+        account before a permission set exists. Record the account id and the alias.
+     2. Enable centralized root access from the management account, in IAM under **Root access
+        management**, taking both root credentials management and privileged root actions, and
+        leaving the delegated administrator empty. The member account's root user credentials read
+        `Not present` before and after, and nothing is deleted: the enable is what blocks the
+        forgot-password flow from creating one. Re-enabling a member account's root credentials is
+        itself a privileged action, so the step is reversible. `sts:AssumeRoot` cannot be called
+        with root credentials, so the administrator IAM user performs any such action.
+  4. Create two permission sets and assign each to your user for one account.
+     1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
+        `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
+        `DeleteStack`, `DescribeStacks`, `DescribeStackEvents`, `CreateChangeSet`,
+        `DescribeChangeSet`, `ExecuteChangeSet`; `iam:CreateOpenIDConnectProvider`, `CreateRole`,
+        `PutRolePolicy`, `GetRole`, `GetRolePolicy`, `DeleteRole`, `DeleteRolePolicy`, `PassRole`;
+        `ssm:PutParameter`, `GetParameter`, `DeleteParameter`; `kms:DescribeKey`. Plus
+        `iam:ListUsers`, which Verification 14 calls and no other step does.
+     2. Organization read, assigned to the management account alone. It grants
+        `organizations:DescribeOrganization` and nothing else. Verification 13 reads the
+        management account, which the provisioning set cannot reach.
+  5. Configure a CLI profile per permission set with `aws configure sso`, and confirm Verification
+     15 names the provisioning role in the member account.
+  6. Deploy `aws/baseline.yaml` into the member account under the provisioning profile, with
+     the command `README.md` gives.
   7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
   8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or Identity Center.
+- Abort: steps 1 and 2 are reversible and step 3 is not, so the clean abandonment point is before a
+  member account exists. With the organization empty, **Settings** > **Delete organization** and the
+  organization id returns the management account to a standalone account, closing nothing and leaving
+  the hand-provisioned objects as they are. Once step 3 has run, deleting the organization first
+  requires removing every member account, and an account created through Organizations carries none
+  of the standalone information that removal needs: a support plan, verified contact details and a
+  payment method must be supplied first, or the call fails with `ConstraintViolationException`.
+  Closing the member account instead imposes a 90-day post-closure period before the organization can
+  be deleted. Supplying that standalone information needs a root sign-in, so substep 3.2's deletion
+  has to be undone first by re-enabling the member account's root credentials.
+- Progress: runbook steps 1 and 2 are done. The organization exists with the management account
+  alone in the root organizational unit, created by the account's existing administrator IAM user
+  rather than its root user. Substep 7 prints `ALL`, so Verification 13 passes and the feature set
+  needs no correction. The email is verified, the root carries `FullAWSAccess` with the default
+  `DenyLeaveAndCloseAccount`, and the root user and the administrator IAM user both already hold
+  MFA. Step 1 is complete but for substep 10, the billing check a day after.
+  Step 2 enabled a single-Region organization instance in `eu-north-1` with no additional Region.
+  The Enable page carried no instance-type control and no account-instance link, so substep 4's
+  check is read from the absence of the choice: from the management account of an existing
+  organization the organization instance is the only kind the console will create. Permission set
+  support and the primary Region are both marked unchangeable later. The portal URL and the Region
+  are recorded outside the repository, as substep 5 requires. The directory user carries a `+`
+  alias of the operator's mailbox; the identity store enforces email uniqueness within itself
+  alone, so the address the root and administrator IAM users hold would also have been accepted.
+  MFA is always-on, device registration is required at
+  sign in, and emailed verification codes are left unselected, because that mailbox also receives
+  root-account recovery mail and an emailed code from it is not a second factor. The directory
+  user's address was afterwards changed to the operator's plain mailbox, since only an AWS account
+  root email has to be unique and the alias bought nothing.
+  Step 3 is done. The member account is named for its purpose and carries a `+` alias as its root
+  email, the management account's address being taken. Its id stays outside the repository, as
+  step 7 requires. Its root user credentials read `Not present` before and after substep 3.2, which
+  enables centralized root access with both capabilities and no delegated administrator. The
+  organization is past the clean abandonment point the Abort note describes.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
