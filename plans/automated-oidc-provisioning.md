@@ -726,6 +726,11 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   Verification 14 prints `0`, and Verification 13 prints `ALL` under the `organization-read`
   profile. All three pass. The directory user holds both assignments, so the account picker offers
   both accounts and the account chosen is what separates the profiles.
+  Step 6 is done. `oidc-baseline` is `CREATE_COMPLETE` in the member account, exporting the
+  provider, `oidc-cloudformation-service` and `oidc-trust-maintenance` ARNs. The deploy raised no
+  `AccessDenied`, so the permission set as substep 4.2 writes it covers a create of this template;
+  whether it covers an update of one is untested until a later deploy changes it. Step 7 is done
+  with it: the account id and the Region were reported in the session and committed nowhere.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
