@@ -529,26 +529,44 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
               "Resource": "*"
             },
             {
-              "Sid": "ProviderAndRoles",
+              "Sid": "GitHubProvider",
               "Effect": "Allow",
               "Action": [
                 "iam:CreateOpenIDConnectProvider",
                 "iam:GetOpenIDConnectProvider",
-                "iam:TagOpenIDConnectProvider",
-                "iam:CreateRole",
+                "iam:TagOpenIDConnectProvider"
+              ],
+              "Resource": "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com"
+            },
+            {
+              "Sid": "ReadRoles",
+              "Effect": "Allow",
+              "Action": [
                 "iam:GetRole",
-                "iam:UpdateAssumeRolePolicy",
-                "iam:PutRolePolicy",
                 "iam:GetRolePolicy",
                 "iam:ListRolePolicies",
                 "iam:ListRoleTags",
-                "iam:TagRole",
-                "iam:UntagRole",
-                "iam:DeleteRole",
-                "iam:DeleteRolePolicy",
                 "iam:ListUsers"
               ],
               "Resource": "*"
+            },
+            {
+              "Sid": "WriteOwnRoles",
+              "Effect": "Allow",
+              "Action": [
+                "iam:CreateRole",
+                "iam:PutRolePolicy",
+                "iam:UpdateAssumeRolePolicy",
+                "iam:DeleteRole",
+                "iam:DeleteRolePolicy",
+                "iam:TagRole",
+                "iam:UntagRole"
+              ],
+              "Resource": [
+                "arn:aws:iam::*:role/oidc-cloudformation-service",
+                "arn:aws:iam::*:role/oidc-trust-maintenance",
+                "arn:aws:iam::*:role/gha-*-release"
+              ]
             },
             {
               "Sid": "PassServiceRole",
@@ -597,6 +615,12 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         `bin/provision` calls it directly rather than through SSM. `iam:PassRole` names the service
         role with the account wildcarded, since the set reaches one account and the account id
         stays outside this repository.
+
+        The role-writing actions name the three roles this plan creates rather than every role in
+        the account, which keeps `OrganizationAccountAccessRole` and the Identity Center roles out
+        of reach. Access Analyzer still reports `IamPermissionsManagementWithStarInResource` on the
+        statement, because `gha-*-release` is itself a wildcard; that grant is the point of
+        `bin/provision` and the warning is expected.
      3. Create the organization-read set the same way, named `organization-read`:
 
         ```json
