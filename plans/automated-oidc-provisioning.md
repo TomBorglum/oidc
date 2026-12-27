@@ -734,6 +734,10 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   `AccessDenied`, so the permission set as substep 4.2 writes it covers a create of this template;
   whether it covers an update of one is untested until a later deploy changes it. Step 7 is done
   with it: the account id and the Region were reported in the session and committed nowhere.
+  Step 8 is outstanding and is the only step left. The organization was created on 2026-12-27, so
+  the first full billing day closes on 2026-12-28 and the check can be taken on or after
+  2026-12-29. It gates nothing: the objects this phase provisions are in services that carry no
+  charge, and a charge appearing would be a fact to act on rather than a defect in what was built.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
