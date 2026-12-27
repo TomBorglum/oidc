@@ -493,17 +493,132 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         forgot-password flow from creating one. Re-enabling a member account's root credentials is
         itself a privileged action, so the step is reversible. `sts:AssumeRoot` cannot be called
         with root credentials, so the administrator IAM user performs any such action.
-  4. Create two permission sets and assign each to your user for one account.
-     1. Provisioning, assigned to the member account alone. It grants what the baseline deploy and
-        `bin/provision` call and nothing else: `cloudformation:CreateStack`, `UpdateStack`,
-        `DeleteStack`, `DescribeStacks`, `DescribeStackEvents`, `CreateChangeSet`,
-        `DescribeChangeSet`, `ExecuteChangeSet`; `iam:CreateOpenIDConnectProvider`, `CreateRole`,
-        `PutRolePolicy`, `GetRole`, `GetRolePolicy`, `DeleteRole`, `DeleteRolePolicy`, `PassRole`;
-        `ssm:PutParameter`, `GetParameter`, `DeleteParameter`; `kms:DescribeKey`. Plus
-        `iam:ListUsers`, which Verification 14 calls and no other step does.
-     2. Organization read, assigned to the management account alone. It grants
-        `organizations:DescribeOrganization` and nothing else. Verification 13 reads the
-        management account, which the provisioning set cannot reach.
+  4. Create two permission sets and assign each to your user for one account. Provisioning goes to
+     the member account alone and grants what the baseline deploy and `bin/provision` call, plus
+     `iam:ListUsers`, which Verification 14 calls and no other step does. Organization read goes to
+     the management account alone, which the provisioning set cannot reach, and grants
+     `organizations:DescribeOrganization` for Verification 13.
+     1. Sign in to the management account and set the console's Region to `eu-north-1`. A permission
+        set is stored with the instance and is invisible from any other Region.
+     2. Create the provisioning set under **Multi-account permissions** > **Permission sets**, as a
+        custom permission set carrying this inline policy and no managed policy. Name it
+        `oidc-provisioning` and leave the session duration at one hour. The name becomes the
+        member account's `AWSReservedSSO_oidc-provisioning_<suffix>` role, which Verification 15
+        reads.
+
+        ```json
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "Stacks",
+              "Effect": "Allow",
+              "Action": [
+                "cloudformation:CreateStack",
+                "cloudformation:UpdateStack",
+                "cloudformation:DeleteStack",
+                "cloudformation:DescribeStacks",
+                "cloudformation:DescribeStackEvents",
+                "cloudformation:ListStacks",
+                "cloudformation:GetTemplateSummary",
+                "cloudformation:CreateChangeSet",
+                "cloudformation:DescribeChangeSet",
+                "cloudformation:ExecuteChangeSet",
+                "cloudformation:DeleteChangeSet"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "ProviderAndRoles",
+              "Effect": "Allow",
+              "Action": [
+                "iam:CreateOpenIDConnectProvider",
+                "iam:GetOpenIDConnectProvider",
+                "iam:TagOpenIDConnectProvider",
+                "iam:CreateRole",
+                "iam:GetRole",
+                "iam:UpdateAssumeRolePolicy",
+                "iam:PutRolePolicy",
+                "iam:GetRolePolicy",
+                "iam:ListRolePolicies",
+                "iam:ListRoleTags",
+                "iam:TagRole",
+                "iam:UntagRole",
+                "iam:DeleteRole",
+                "iam:DeleteRolePolicy",
+                "iam:ListUsers"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "PassServiceRole",
+              "Effect": "Allow",
+              "Action": "iam:PassRole",
+              "Resource": "arn:aws:iam::*:role/oidc-cloudformation-service",
+              "Condition": {
+                "StringEquals": { "iam:PassedToService": "cloudformation.amazonaws.com" }
+              }
+            },
+            {
+              "Sid": "Parameters",
+              "Effect": "Allow",
+              "Action": [
+                "ssm:PutParameter",
+                "ssm:GetParameter",
+                "ssm:DeleteParameter"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "DescribeDefaultKey",
+              "Effect": "Allow",
+              "Action": "kms:DescribeKey",
+              "Resource": "*"
+            },
+            {
+              "Sid": "EncryptThroughSsm",
+              "Effect": "Allow",
+              "Action": ["kms:Encrypt", "kms:Decrypt"],
+              "Resource": "*",
+              "Condition": {
+                "StringLike": { "kms:ViaService": "ssm.*.amazonaws.com" }
+              }
+            }
+          ]
+        }
+        ```
+
+        Entries this step adds to the Scope's enumeration, each needed by a call that enumeration
+        already implies: `cloudformation:GetTemplateSummary`, which `aws cloudformation deploy`
+        calls before it creates a change set; `iam:UpdateAssumeRolePolicy`, `iam:ListRolePolicies`
+        and the role tag actions, which CloudFormation calls when an update changes a role the
+        stack owns; and `kms:Encrypt` through SSM, without which a `SecureString` cannot be written
+        under `alias/aws/ssm`. `kms:DescribeKey` carries no `kms:ViaService` condition because
+        `bin/provision` calls it directly rather than through SSM. `iam:PassRole` names the service
+        role with the account wildcarded, since the set reaches one account and the account id
+        stays outside this repository.
+     3. Create the organization-read set the same way, named `organization-read`:
+
+        ```json
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "organizations:DescribeOrganization",
+              "Resource": "*"
+            }
+          ]
+        }
+        ```
+     4. Assign `oidc-provisioning` to the directory user on the member account, under
+        **Multi-account permissions** > **AWS accounts**. Identity Center provisions the reserved
+        role into that account on submission.
+     5. Assign `organization-read` to the same user on the management account.
+     6. A missing action surfaces as an `AccessDenied` naming it, from the CLI directly or in
+        `aws cloudformation describe-stack-events`. Add it to the permission set's inline policy,
+        then confirm the set reports no pending provisioning, re-provisioning it from its own page
+        where the console asks.
   5. Configure a CLI profile per permission set with `aws configure sso`, and confirm Verification
      15 names the provisioning role in the member account.
   6. Deploy `aws/baseline.yaml` into the member account under the provisioning profile, with
