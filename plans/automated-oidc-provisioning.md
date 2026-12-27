@@ -720,6 +720,12 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   `oidc-provisioning`, which the permission set shares; a permission set's name cannot be changed
   after creation. Access Analyzer raised `IamPermissionsManagementWithStarInResource` against
   `iam:PutRolePolicy` on `*`, which naming the three roles cleared.
+  Step 5 is done. Both profiles share the `oidc` session, so one device authorisation covers them,
+  and each names one account and one role. Verification 15 prints
+  `arn:aws:sts::<member>:assumed-role/AWSReservedSSO_oidc-provisioning_<suffix>/tombo-org`,
+  Verification 14 prints `0`, and Verification 13 prints `ALL` under the `organization-read`
+  profile. All three pass. The directory user holds both assignments, so the account picker offers
+  both accounts and the account chosen is what separates the profiles.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
