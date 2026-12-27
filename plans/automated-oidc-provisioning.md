@@ -618,9 +618,9 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 
         The role-writing actions name the three roles this plan creates rather than every role in
         the account, which keeps `OrganizationAccountAccessRole` and the Identity Center roles out
-        of reach. Access Analyzer still reports `IamPermissionsManagementWithStarInResource` on the
-        statement, because `gha-*-release` is itself a wildcard; that grant is the point of
-        `bin/provision` and the warning is expected.
+        of reach. Naming them also clears Access Analyzer's
+        `IamPermissionsManagementWithStarInResource` finding, which `iam:PutRolePolicy` on `*`
+        raises; the `gha-*-release` wildcard inside a role ARN does not raise it.
      3. Create the organization-read set the same way, named `organization-read`:
 
         ```json
