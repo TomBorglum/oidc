@@ -645,6 +645,37 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
         where the console asks.
   5. Configure a CLI profile per permission set with `aws configure sso`, and confirm Verification
      15 names the provisioning role in the member account.
+     1. Run `aws configure sso` and answer with the session name `oidc`, the portal URL and
+        `eu-north-1` recorded in step 2, the default registration scope, the member account, the
+        `oidc-provisioning` role, `eu-north-1` as the client Region, `json` as the output format
+        and `oidc-provisioning` as the profile name. Authorising the device needs a browser; where
+        the command cannot open one it prints the URL and the code to enter.
+     2. Run it again for the second profile, giving the same session name so one sign-in covers
+        both, then the management account, the `organization-read` role and `organization-read` as
+        the profile name.
+     3. Verification 15, which is also what proves the assignment reached the member account:
+
+        ```sh
+        aws sts get-caller-identity --query Arn --output text --profile oidc-provisioning
+        ```
+
+     4. Verification 14:
+
+        ```sh
+        aws iam list-users --query 'length(Users)' --output text --profile oidc-provisioning
+        ```
+
+     5. Verification 13, taken again under the profile its Decision names rather than from
+        CloudShell:
+
+        ```sh
+        aws organizations describe-organization --query 'Organization.FeatureSet' \
+          --output text --profile organization-read
+        ```
+
+     6. An expired session is renewed with `aws sso login --profile <name>`. What the workstation
+        holds afterwards is `~/.aws/config` and a cached token that expires; no access key is
+        written.
   6. Deploy `aws/baseline.yaml` into the member account under the provisioning profile, with
      the command `README.md` gives.
   7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
@@ -683,6 +714,12 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   step 7 requires. Its root user credentials read `Not present` before and after substep 3.2, which
   enables centralized root access with both capabilities and no delegated administrator. The
   organization is past the clean abandonment point the Abort note describes.
+  Step 4 is done. Both permission sets carry one inline policy and no managed policy, and each is
+  assigned to the directory user on one account: `oidc-provisioning` on the member account,
+  `organization-read` on the management account. The member account is itself named
+  `oidc-provisioning`, which the permission set shares; a permission set's name cannot be changed
+  after creation. Access Analyzer raised `IamPermissionsManagementWithStarInResource` against
+  `iam:PutRolePolicy` on `*`, which naming the three roles cleared.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
