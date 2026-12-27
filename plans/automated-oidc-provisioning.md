@@ -679,7 +679,10 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
   6. Deploy `aws/baseline.yaml` into the member account under the provisioning profile, with
      the command `README.md` gives.
   7. Report the member account id and the Region. Neither is committed: `aws/baseline.yaml` resolves both with `!Sub` and names no account.
-  8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or Identity Center.
+  8. After the first full billing day, confirm Cost Explorer shows no charge for Organizations or
+     Identity Center. Performed in the management account as the administrator IAM user: it is the
+     payer under consolidated billing, so the member account holds no billing data of its own, and
+     neither permission set grants a Cost Explorer action. Substep 1.10 is the same check.
 - Abort: steps 1 and 2 are reversible and step 3 is not, so the clean abandonment point is before a
   member account exists. With the organization empty, **Settings** > **Delete organization** and the
   organization id returns the management account to a standalone account, closing nothing and leaving
