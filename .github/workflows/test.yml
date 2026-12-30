@@ -41,6 +41,9 @@ jobs:
       - name: Check the target schema against the metaschema
         run: pixi run check-jsonschema --check-metaschema schema/target.json
 
+      - name: Check every target profile against the schema
+        run: pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml
+
   # One required check covering the whole file. `name:` is the status check context the
   # main-protection ruleset requires, so renaming it blocks every pull request.
   # `always()`, so a failed job above fails this check rather than leaving it Pending.

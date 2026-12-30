@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../schema/target.json
+workflow-repository: TomBorglum/workflows
+workflow-path: .github/workflows/docker-hub-publish.yml
+sub-context: 'ref:refs/tags/v*'
+secrets:
+  - path-template: /{project}/release/dockerhub-pat
+    description: Docker Hub personal access token, Read & Write
+repository-variables:
+  - AWS_REGION
+  - DOCKERHUB_NAMESPACE
+repository-secrets:
+  - AWS_RELEASE_ROLE_ARN

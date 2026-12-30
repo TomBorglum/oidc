@@ -1,0 +1,24 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: {workflow-repository}/{workflow-path}@{workflow-sha} # {workflow-version}
+    with:
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-ssm-parameter: /{project}/release/dockerhub-pat
+      dockerhub-namespace: ${{ vars.DOCKERHUB_NAMESPACE }}
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_RELEASE_ROLE_ARN }}

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# pixi run resolves against the repository rather than the caller's directory.
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+namespace=$(sed -n '/^DOCKERHUB_NAMESPACE=/{s///p;q}' <<<"$TARGET_VARIABLES")
+[[ -n $namespace ]] || die 'TARGET_VARIABLES carries no DOCKERHUB_NAMESPACE'
+read -r pat_path <<<"$TARGET_SECRET_PATHS"
+[[ -n $pat_path ]] || die 'TARGET_SECRET_PATHS is empty'
+name=$TARGET_PROJECT
+
+# An image is never more visible than the source it was built from.
+private=$(gh api "repos/${TARGET_REPO}" --jq .private)
+case $private in
+  true) visibility=private ;;
+  false) visibility=public ;;
+  *) die "could not read the visibility of ${TARGET_REPO}" ;;
+esac
+
+# Each body goes to curl on stdin, and the bearer token as a header file, so neither the
+# personal access token nor the token it is exchanged for reaches a command line.
+token_request_body() {
+  NAMESPACE="$namespace" PAT="$1" pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps({"identifier": os.environ["NAMESPACE"], "secret": os.environ["PAT"]}))
+PY
+}
+
+repository_request_body() {
+  NAME="$name" NAMESPACE="$namespace" IS_PRIVATE="$private" pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "name": os.environ["NAME"],
+    "namespace": os.environ["NAMESPACE"],
+    "is_private": os.environ["IS_PRIVATE"] == "true",
+}))
+PY
+}
+
+access_token() {
+  RESPONSE="$1" pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.loads(os.environ["RESPONSE"])["access_token"])
+PY
+}
+
+# The status follows the body on its own line.
+exchange_token() {
+  token_request_body "$1" | curl --silent --show-error --request POST \
+    --header 'Content-Type: application/json' --write-out '\n%{http_code}' \
+    --data @- https://hub.docker.com/v2/auth/token
+}
+
+create_repository() {
+  repository_request_body | curl --silent --show-error --request POST \
+    --header 'Content-Type: application/json' \
+    --header @<(printf 'Authorization: Bearer %s\n' "$1") \
+    --write-out '\n%{http_code}' --data @- \
+    "https://hub.docker.com/v2/namespaces/${namespace}/repositories"
+}
+
+refused() {
+  printf 'Docker Hub refused (HTTP %s): %s\n' "$1" "$2" >&2
+  printf 'Docker Hub repository %s/%s: %s requested, not created. Create it by hand with that visibility before the first push.\n' \
+    "$namespace" "$name" "$visibility"
+  exit 0
+}
+
+pat=$(aws ssm get-parameter --region "$TARGET_REGION" --name "$pat_path" \
+  --with-decryption --query Parameter.Value --output text)
+response=$(exchange_token "$pat")
+pat=''
+unset pat
+status=${response##*$'\n'}
+body=${response%$'\n'*}
+# A failed exchange carries no token, so its body is safe to print.
+[[ $status == 200 ]] || refused "$status" "$body"
+token=$(access_token "$body")
+response=''
+body=''
+
+response=$(create_repository "$token")
+token=''
+unset token
+status=${response##*$'\n'}
+body=${response%$'\n'*}
+[[ $status == 201 ]] || refused "$status" "$body"
+
+printf 'Docker Hub repository %s/%s: %s, created.\n' "$namespace" "$name" "$visibility"
