@@ -845,6 +845,11 @@ step 3's original baseline reported missing.
 ## Out of scope
 
 - Any provider but AWS. The layout admits a sibling directory; nothing is built for one.
+  `schema/target.json` is target-agnostic but not provider-agnostic: `path-template` enforces an
+  SSM Parameter Store path, which an Azure Key Vault secret name does not match, and three
+  `description` strings name `AWS_REGION` and `AWS_RELEASE_ROLE_ARN`. Splitting the
+  provider-specific part into a schema `target.json` references waits for a second provider to
+  validate the abstraction against.
 - Any target but Docker Hub. The profile mechanism admits more; only `targets/dockerhub/` is built.
 - A target needing native AWS permissions rather than a brokered credential, such as pushing to ECR.
   `aws/role.yaml` grants SSM reads and KMS decrypt, which is the shape of standing in for a provider
