@@ -52,7 +52,7 @@ further mechanics:
 | Trigger | Workflow-repository release, plus daily reconcile | Event-driven with a converging backstop |
 | Maintenance privilege | `cloudformation:UpdateStack` and `iam:GetRole` on `gha-*-release`. The attached service role holds `iam:UpdateAssumeRolePolicy` on `role/gha-*-release` and nothing else — specifically not `iam:PutRolePolicy` or `iam:AttachRolePolicy` | `iam:CreateRole` never reachable from GitHub. `iam:PassRole` is not a control here: CloudFormation states that anyone able to operate a stack uses its service role whether or not they hold `iam:PassRole`, and the role cannot be detached once attached. The service role's own permission set is therefore the whole boundary, and withholding the policy-writing actions is what stops a modified template attaching `AdministratorAccess` to a consumer role |
 | Maintenance role trust | Both claims: `sub` equal to `repo:TomBorglum@<owner-id>/oidc@<repo-id>:ref:refs/heads/main` and `job_workflow_ref` equal to `TomBorglum/oidc/.github/workflows/maintain-trust.yml@refs/heads/main` | A SHA pin here would need a mechanism to update itself. `main-protection` with no bypass actors is the control. Both claims are pinned because either alone admits more than intended |
-| Rulesets on a private consumer | Attempted, `403` reported as expected, not fatal | Rulesets need GitHub Pro on a private repository, confirmed by `gh api repos/TomBorglum/stock-picker/rulesets` |
+| Consumer repository settings | `bin/provision` writes the repository secrets and variables the role requires, and nothing else. It creates no ruleset, and reports nothing about the consumer's governance | `oidc` is public and may be run against repositories its operator does not own, so enforcing repository policy there is not its authority. Tag authority still matters, because the trust policy grants the repository rather than a person: whoever can create a `v*` tag chooses the commit that is built and pushed. A ruleset is one of several ways to close that — restricted write access, a reviewed deployment environment, an organisation-level ruleset — so a check for the ruleset alone reports a correctly governed repository as exposed. An unsound line printed beside sound ones devalues all of them, which is the reasoning Decision "Drift handling" already applies. `README.md` names the mechanisms without choosing among them |
 | Reporting | Issue on the consumer within 7 days of the backstop | An opaque `sts:AssumeRoleWithWebIdentity` refusal at release time is the alternative |
 | Role creation | `bin/provision` creates the `gha-<repo>-release` role and its inline policy with workstation credentials, then imports it into the stack with `create-change-set --change-set-type IMPORT` | The service role is attached at create time and cannot be attached later, so a stack that creates the role needs `iam:CreateRole` and `iam:PutRolePolicy` on that role. Importing leaves the service role at `iam:UpdateAssumeRolePolicy` alone, which is what makes a modified template unable to widen a consumer role |
 | Phase 1 breadth | Shipped as one pull request at 13 changed files, against the ten-file cap for a feature phase | The user's decision, taken after the three-way split in Phase 1's `Notes` was put to them |
@@ -65,6 +65,12 @@ further mechanics:
 | Identity Center Region | `eu-north-1` | The instance cannot be moved, only deleted and recreated, so the choice is permanent. Nearest Region to the operator, and the one Verification 7 already names for a stack deployment |
 | Member account root access | Centralized root access enabled on the organization, both capabilities, with no delegated administrator | An account created through Organizations has no root password, but the forgot-password flow could create one from the root email alias, with no MFA to pass. The mailbox was therefore an unbounded path into the account that holds every `gha-*-release` role and the CloudFormation service role, bypassing the trust policies, the service role's withheld `iam:PutRolePolicy` and the import that keeps it withheld. Nothing in the account lists the gap and `iam:ListUsers` reads `0` either way, so no verification in this plan would have caught it. A delegated administrator is withheld because the only member account is the one being protected, and delegating to it would give it root authority over the organization |
 | Which account | A member account, never the management account | The management account runs no workload, and a service control policy cannot restrict it. A new member account also has no `token.actions.githubusercontent.com` provider, so the baseline deploys rather than needing an import |
+
+Settled at Phase 4, when the implementation reached it:
+
+| Decision | Value | Why |
+| --- | --- | --- |
+| Docker Hub repository visibility | `targets/dockerhub/post-provision` reads `.private` from `gh api repos/<owner>/<repo>` and creates the Docker Hub repository private for a private consumer and public for a public one | An image is then never more visible than the source it was built from, and no new input is needed. A free personal account allows one private repository, so a second private consumer meets the refusal the profile already reports rather than failing |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
 mirroring `/home/tombo/projects/workflows`; `aws/baseline.yaml` and `aws/role.yaml` as template names,
@@ -149,7 +155,8 @@ repository-secrets:
 
 `targets/dockerhub/post-provision` holds what only this destination needs: creating the Docker Hub
 repository so visibility is set before the first push, since Docker Hub creates one implicitly on
-first push and defaults it to public. It runs with the PAT already supplied, reports a refusal
+first push and defaults it to public. It mirrors the consumer's GitHub visibility, private for
+private and public for public. It runs with the PAT already supplied, reports a refusal
 rather than failing, and the core never calls it except by name from the profile.
 
 The caller scaffold `targets/dockerhub/scaffold/` holds the two files written into the consumer,
@@ -247,12 +254,12 @@ any variable the profile declares passed as `--var NAME=value`:
 6. Writes the repository secrets and variables the profile names, with `gh secret set` and
    `gh variable set`.
 7. Runs `targets/<target>/post-provision` if the profile has one.
-8. Creates `version-tags` and `released-versions`, reporting a `403` on a private repository as
-   expected rather than failing.
-9. Opens a pull request on the consumer adding the profile's scaffold, pinned to the SHA from
+8. Opens a pull request on the consumer adding the profile's scaffold, pinned to the SHA from
    step 3. A pull request rather than a push, which `main-protection` forbids on a public consumer
    and which would bypass review on a private one.
-10. Prints which guarantees are in force and which the repository's plan does not permit.
+9. Prints what it established: the role, both trust claims, the pinned workflow ref, the parameter
+   paths the role may read, and the destination repository's visibility. Nothing about the
+   consumer's own governance, which it neither set nor can soundly observe.
 
 `--dry-run` performs steps 1 to 3 and renders every artefact to stdout without writing anything,
 which is what the phase verifications diff against committed fixtures.
@@ -369,6 +376,11 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
 15. `aws sts get-caller-identity --query Arn --output text` prints an
     `arn:aws:sts::<member-account>:assumed-role/AWSReservedSSO_*` ARN, not an `:user/` one.
     Unchanged tree: `Unable to locate credentials`.
+
+16. `grep -c 'rulesets' bin/provision` prints `0`. Provisioning writes the secrets and variables
+    the role requires; a ruleset call here would make `oidc` an enforcer of repository policy on
+    repositories its operator may not own. Unchanged tree: `0`, the invariant holding before the
+    step that could have broken it was written.
 
 ## Phases
 
@@ -786,16 +798,46 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
   later phase next edits `pixi.toml`.
 
 ### Phase 4 — Docker Hub target
-- Status: in progress
+- Status: awaiting gate
 - Kind: feature
 - Deliverable: one command takes a repository from nothing to publishable on Docker Hub, with repository visibility set before the first push.
 - Complexity: standard
 - Agent: implement-standard
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-4
-- PR: —
-- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 10 and their fixtures. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7.
-- Notes: —
+- PR: 8 — https://github.com/TomBorglum/oidc/pull/8
+- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 9 and their fixtures, and the `README.md` section naming the consumer-side controls the trust policy does not bound. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7, 16.
+- Notes: Round trips: 0. Nine changed files, plan excluded, inside the ten-file cap.
+  Verification 3, 4, 5, 6, 7 and 16 all pass against the committed tree. Verification 7's four
+  sections were split from the `--dry-run` output on their `===== <path> =====` headers and each
+  diffed identically against its fixture; the two Phase 3 fixtures are unchanged.
+  Settled at the gate, after the plan's old step 8 was put to the user: `oidc` enforces no
+  repository policy on a consumer. The ruleset step is gone, the report claims nothing about
+  governance, and Decision "Consumer repository settings", Verification 16 and the `README.md`
+  section carry the reasoning. The tag-authority gap is real and stated; a check for a tag ruleset
+  alone would report a repository closing it by restricted write access or a reviewed deployment
+  environment as exposed, and an unsound line printed beside sound ones devalues all of them.
+  Settled in implementation, none of it fixed by the plan: the scaffold's substituted values are
+  brace tokens (`{project}`, `{workflow-repository}`, `{workflow-path}`, `{workflow-sha}`,
+  `{workflow-version}`) while `<directory>` stays angle-bracketed, which is what distinguishes
+  what provisioning fills from what the maintainer does; the profile's `post-provision` reads its
+  context from five `TARGET_*` environment variables and returns its own report lines on stdout,
+  so step 9 prints them without the core knowing the destination; `released_commit` now prints
+  `<sha> <tag>`, the scaffold needing the tag for the `uses:` comment and the schema URL;
+  `post-provision` reads the PAT back from SSM rather than taking it from the core, which clears it
+  in step 4; a failed token exchange is reported like a failed creation and exits 0; the Docker Hub
+  repository is named for `--project`, so a consumer building several images finishes the rest by
+  hand from the report. `curl --header @<(…)` was confirmed against a real request: the bearer
+  token reaches the wire and never a command line.
+  Carried forward: `bin/provision` names `.github/docker-hub-publish.yml` twice — in the
+  `--dry-run` fixture mapping and in the consumer pull request's body — so the core carries two
+  Docker Hub literals. Verification 6 covers the templates and `maintain-trust.yml` rather than
+  `bin/provision`, so nothing fails, and a second target degrades gracefully: its scaffold renders
+  under the default branch of that `case` and no fixture is claimed. The clean fix is a fixture
+  name derived from the scaffold path and a pull request body the profile supplies. Also untested
+  against live services: steps 7 to 9 and `post-provision`'s Docker Hub calls ran against stubbed
+  `aws`, `gh` and `curl` alone, so the first real run is the first exercise of the contents API
+  rerun path and of Docker Hub's responses.
 
 ### Phase 5 — Trust maintenance
 - Status: not started
@@ -874,6 +916,11 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
   an OIDC one; separate paths per project are available without being enforced.
 - The number of approving reviews `TomBorglum/oidc` requires to merge. Repository access control,
   not a trust-policy concern.
+- Configuring a consumer repository, beyond the secrets and variables the role requires, and
+  reporting on its governance. Who holds write access, what review a merge takes and who may
+  create a `v*` tag are the consumer owner's, and `oidc` is public enough to be run against
+  repositories its operator does not own. `README.md` states the tag-authority property and the
+  mechanisms that close it.
 - Alerting outside AWS's always-free tier. CloudTrail trails, EventBridge delivery of API-call
   events and SNS beyond its free allowance are excluded by the free-forever constraint; the daily
   reconcile covers the one signal that matters without them.
