@@ -320,26 +320,30 @@ schema. No departures.
 
 ## Verification
 
-Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
+Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`. Steps 3 to 7 were
+retaken at `68e2932`, the base Phase 3 was cut from, because Phase 1 added the validators that
+step 3's original baseline reported missing.
 
 1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
    Unchanged tree: `gh: Not Found (HTTP 404)`.
 2. `gh api repos/TomBorglum/oidc/rulesets --jq '[.[].name] | sort'` prints
    `["main-protection","released-versions","version-tags"]`. Unchanged tree: `404`, as above.
 3. `pixi run cfn-lint aws/baseline.yaml aws/role.yaml` exits 0 with no finding.
-   Unchanged tree: `cfn-lint not found`, and neither file exists.
+   Unchanged tree: `E0003 aws/role.yaml could not be processed by glob.glob`, exit 2.
 4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
    a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
    Unchanged tree: `FileNotFoundError: [Errno 2] No such file or directory: 'schema/target.json'`.
 5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
-   Unchanged tree: no such files.
+   Unchanged tree: `zsh: no matches found: targets/*/target.yaml`, the glob never reaching the
+   command.
 6. `grep -ciE 'docker[ -]?hub|dockerhub' aws/role.yaml aws/baseline.yaml
    .github/workflows/maintain-trust.yml` prints `0` for each file. The core is target-agnostic, and
-   this is what proves it rather than asserts it. Unchanged tree: no such files.
+   this is what proves it rather than asserts it. Unchanged tree: `0` for `aws/baseline.yaml`,
+   with `No such file or directory` warnings for the other two.
 7. `bin/provision --dry-run --target dockerhub --repo TomBorglum/stock-picker --project
    stock-picker --region eu-north-1 --var DOCKERHUB_NAMESPACE=tomborglum` renders the trust policy,
    the inline policy and both scaffold files, and each matches its `test/fixture-*` byte for byte
-   under `diff`. Unchanged tree: no such command.
+   under `diff`. Unchanged tree: `zsh: no such file or directory: bin/provision`.
 8. `grep -cE 'PutRolePolicy|AttachRolePolicy|PutUserPolicy|CreateRole' aws/baseline.yaml` prints
    `0`. The service role's permanent attachment makes its permission set the boundary, so an added
    policy-writing action here would silently reopen the escalation path.
@@ -741,16 +745,42 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
-- Status: not started
+- Status: awaiting gate
 - Kind: feature
 - Deliverable: any repository can be given a role that trusts one SHA-pinned reusable workflow and reads the SSM parameters a target declares, with no target built yet.
 - Complexity: complex — composes a trust policy that is the whole security boundary, and handles a credential.
 - Agent: implement-complex
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-3
-- PR: —
+- PR: 7 — https://github.com/TomBorglum/oidc/pull/7
 - Scope: `aws/role.yaml`, `schema/target.json` carrying `"$schema": "https://json-schema.org/draft/2020-12/schema"`, `bin/provision` steps 1 to 6, `bin/teardown`, and the `test/fixture-*` files for the trust and inline policies. Adds a `Schemas` job to `.github/workflows/test.yml` running Verification 4, and extends `tests-pass`'s `needs:` and its env assertions to it — a job left out of `needs` reports its own context but does not gate the merge, since `Tests pass` is the only context `main-protection` requires. Covered by Verification 3, 4, 5, 6, 7.
-- Notes: —
+- Notes: Round trips: 0. Seven changed files, plan excluded, inside the ten-file cap.
+  Verification 3, 4 and 6 pass against the committed tree. Verification 5 and the two scaffold
+  renderings Verification 7 names need `targets/dockerhub/`, which is Phase 4's, so they are first
+  exercisable there; the plan's Phase 4 Scope already says so of Verification 5. Verification 7's
+  trust and inline policy artefacts were exercised here against a `targets/dockerhub/target.yaml`
+  transcribed from §"What a target profile declares", run, diffed identically against both
+  `test/fixture-*.json`, and removed; the profile is not in the branch.
+  Phase 1 deferred to this phase whether an `IMPORT` change set needs `iam:GetRolePolicy` and
+  `iam:ListRolePolicies` on the service role. It does not. AWS documents that import validates only
+  that the resource exists and that the template's properties satisfy the resource type schema, and
+  states that "CloudFormation doesn't check that the template configuration matches the actual
+  configuration of resource properties". The `iam:GetRole` the service role already holds covers it,
+  so `aws/baseline.yaml` is unchanged and the deployed baseline needs no redeploy.
+  Settled in implementation, none of it fixed by the plan: `--dry-run` makes no AWS call and renders
+  `<account-id>` and `<ssm-key-arn>` in place of the AWS-derived values, because the fixtures must be
+  diffable byte for byte and the member account id is committed nowhere; `aws cloudformation deploy`
+  on an existing stack omits `--role-arn`, resolving step 5 against §"What CloudFormation holds",
+  which says the service role is never passed again, and the bound role governs the update either
+  way; `schema/target.json` requires `workflow-repository`, `workflow-path`, `sub-context` and
+  `secrets` alone, the two repository-name lists being legitimately absent from a profile that writes
+  none; `check-jsonschema` output goes to stderr so `--dry-run`'s stdout carries artefacts alone;
+  `create-change-set` takes its parameters as JSON because the shorthand parser reads a comma inside
+  a value as a field separator, while `deploy --parameter-overrides` takes `Key=Value` arguments.
+  Carried forward: `bin/provision` and `bin/teardown` parse `target.yaml` with PyYAML from the pixi
+  environment, where it is present only as a transitive dependency of `cfn-lint`. `pixi.toml` pins no
+  `pyyaml`. A `cfn-lint` bump that drops it breaks both scripts, and the pin belongs to whichever
+  later phase next edits `pixi.toml`.
 
 ### Phase 4 — Docker Hub target
 - Status: not started
@@ -815,6 +845,13 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 ## Out of scope
 
 - Any provider but AWS. The layout admits a sibling directory; nothing is built for one.
+  `schema/target.json` is target-agnostic but not provider-agnostic: `path-template` enforces an
+  SSM Parameter Store path, which an Azure Key Vault secret name does not match, and three
+  `description` strings name `AWS_REGION` and `AWS_RELEASE_ROLE_ARN`. Splitting the
+  provider-specific part into a schema `target.json` references waits for a second provider to
+  validate the abstraction against. A second provider would be added to support both rather than
+  to migrate off AWS, so the trust-maintenance loop stays single and the providers become a
+  called-by-name boundary, as `targets/<name>/post-provision` already is one level down.
 - Any target but Docker Hub. The profile mechanism admits more; only `targets/dockerhub/` is built.
 - A target needing native AWS permissions rather than a brokered credential, such as pushing to ECR.
   `aws/role.yaml` grants SSM reads and KMS decrypt, which is the shape of standing in for a provider

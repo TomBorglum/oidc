@@ -25,19 +25,38 @@ jobs:
       - name: Lint the CloudFormation templates
         run: pixi run cfn-lint aws/*.yaml
 
+  schemas:
+    name: Schemas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Provide the schema validator
+        uses: TomBorglum/actions/direnv/setup@f0b956b7349c1e96eeecbff2717667880e7b3c2d # v3.5.1
+
+      # A schema that is not a valid schema accepts anything, which is what makes this the
+      # check that gives validating an instance against it meaning.
+      - name: Check the target schema against the metaschema
+        run: pixi run check-jsonschema --check-metaschema schema/target.json
+
   # One required check covering the whole file. `name:` is the status check context the
   # main-protection ruleset requires, so renaming it blocks every pull request.
   # `always()`, so a failed job above fails this check rather than leaving it Pending.
   tests-pass:
     name: Tests pass
     if: always()
-    needs: [templates]
+    needs: [templates, schemas]
     runs-on: ubuntu-latest
     steps:
       - name: Assert every job passed
         env:
           TEMPLATES: ${{ needs.templates.result }}
+          SCHEMAS: ${{ needs.schemas.result }}
         run: |
           set -euo pipefail
           echo "templates=$TEMPLATES"
+          echo "schemas=$SCHEMAS"
           test "$TEMPLATES" = 'success'
+          test "$SCHEMAS" = 'success'
