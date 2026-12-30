@@ -320,26 +320,30 @@ schema. No departures.
 
 ## Verification
 
-Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
+Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`. Steps 3 to 7 were
+retaken at `68e2932`, the base Phase 3 was cut from, because Phase 1 added the validators that
+step 3's original baseline reported missing.
 
 1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
    Unchanged tree: `gh: Not Found (HTTP 404)`.
 2. `gh api repos/TomBorglum/oidc/rulesets --jq '[.[].name] | sort'` prints
    `["main-protection","released-versions","version-tags"]`. Unchanged tree: `404`, as above.
 3. `pixi run cfn-lint aws/baseline.yaml aws/role.yaml` exits 0 with no finding.
-   Unchanged tree: `cfn-lint not found`, and neither file exists.
+   Unchanged tree: `E0003 aws/role.yaml could not be processed by glob.glob`, exit 2.
 4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
    a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
    Unchanged tree: `FileNotFoundError: [Errno 2] No such file or directory: 'schema/target.json'`.
 5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
-   Unchanged tree: no such files.
+   Unchanged tree: `zsh: no matches found: targets/*/target.yaml`, the glob never reaching the
+   command.
 6. `grep -ciE 'docker[ -]?hub|dockerhub' aws/role.yaml aws/baseline.yaml
    .github/workflows/maintain-trust.yml` prints `0` for each file. The core is target-agnostic, and
-   this is what proves it rather than asserts it. Unchanged tree: no such files.
+   this is what proves it rather than asserts it. Unchanged tree: `0` for `aws/baseline.yaml`,
+   with `No such file or directory` warnings for the other two.
 7. `bin/provision --dry-run --target dockerhub --repo TomBorglum/stock-picker --project
    stock-picker --region eu-north-1 --var DOCKERHUB_NAMESPACE=tomborglum` renders the trust policy,
    the inline policy and both scaffold files, and each matches its `test/fixture-*` byte for byte
-   under `diff`. Unchanged tree: no such command.
+   under `diff`. Unchanged tree: `zsh: no such file or directory: bin/provision`.
 8. `grep -cE 'PutRolePolicy|AttachRolePolicy|PutUserPolicy|CreateRole' aws/baseline.yaml` prints
    `0`. The service role's permanent attachment makes its permission set the boundary, so an added
    policy-writing action here would silently reopen the escalation path.
@@ -741,7 +745,7 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
-- Status: not started
+- Status: in progress
 - Kind: feature
 - Deliverable: any repository can be given a role that trusts one SHA-pinned reusable workflow and reads the SSM parameters a target declares, with no target built yet.
 - Complexity: complex — composes a trust policy that is the whole security boundary, and handles a credential.
