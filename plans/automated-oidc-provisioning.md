@@ -745,16 +745,42 @@ step 3's original baseline reported missing.
 - Notes: `README.md`'s account-baseline section now names the Identity Center permission set as the deploy credential, corrected on Phase 1's pull request because no later phase owns `oidc`'s README. Still wrong there and in `aws/baseline.yaml`: both say an account already trusting `token.actions.githubusercontent.com` imports the existing provider into the stack, which no command in this repository performs. Step 3 makes it moot here by deploying into a new member account, and it stays wrong for a reader deploying into an occupied one.
 
 ### Phase 3 — Generic role provisioning
-- Status: in progress
+- Status: awaiting gate
 - Kind: feature
 - Deliverable: any repository can be given a role that trusts one SHA-pinned reusable workflow and reads the SSM parameters a target declares, with no target built yet.
 - Complexity: complex — composes a trust policy that is the whole security boundary, and handles a credential.
 - Agent: implement-complex
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-3
-- PR: —
+- PR: 7 — https://github.com/TomBorglum/oidc/pull/7
 - Scope: `aws/role.yaml`, `schema/target.json` carrying `"$schema": "https://json-schema.org/draft/2020-12/schema"`, `bin/provision` steps 1 to 6, `bin/teardown`, and the `test/fixture-*` files for the trust and inline policies. Adds a `Schemas` job to `.github/workflows/test.yml` running Verification 4, and extends `tests-pass`'s `needs:` and its env assertions to it — a job left out of `needs` reports its own context but does not gate the merge, since `Tests pass` is the only context `main-protection` requires. Covered by Verification 3, 4, 5, 6, 7.
-- Notes: —
+- Notes: Round trips: 0. Seven changed files, plan excluded, inside the ten-file cap.
+  Verification 3, 4 and 6 pass against the committed tree. Verification 5 and the two scaffold
+  renderings Verification 7 names need `targets/dockerhub/`, which is Phase 4's, so they are first
+  exercisable there; the plan's Phase 4 Scope already says so of Verification 5. Verification 7's
+  trust and inline policy artefacts were exercised here against a `targets/dockerhub/target.yaml`
+  transcribed from §"What a target profile declares", run, diffed identically against both
+  `test/fixture-*.json`, and removed; the profile is not in the branch.
+  Phase 1 deferred to this phase whether an `IMPORT` change set needs `iam:GetRolePolicy` and
+  `iam:ListRolePolicies` on the service role. It does not. AWS documents that import validates only
+  that the resource exists and that the template's properties satisfy the resource type schema, and
+  states that "CloudFormation doesn't check that the template configuration matches the actual
+  configuration of resource properties". The `iam:GetRole` the service role already holds covers it,
+  so `aws/baseline.yaml` is unchanged and the deployed baseline needs no redeploy.
+  Settled in implementation, none of it fixed by the plan: `--dry-run` makes no AWS call and renders
+  `<account-id>` and `<ssm-key-arn>` in place of the AWS-derived values, because the fixtures must be
+  diffable byte for byte and the member account id is committed nowhere; `aws cloudformation deploy`
+  on an existing stack omits `--role-arn`, resolving step 5 against §"What CloudFormation holds",
+  which says the service role is never passed again, and the bound role governs the update either
+  way; `schema/target.json` requires `workflow-repository`, `workflow-path`, `sub-context` and
+  `secrets` alone, the two repository-name lists being legitimately absent from a profile that writes
+  none; `check-jsonschema` output goes to stderr so `--dry-run`'s stdout carries artefacts alone;
+  `create-change-set` takes its parameters as JSON because the shorthand parser reads a comma inside
+  a value as a field separator, while `deploy --parameter-overrides` takes `Key=Value` arguments.
+  Carried forward: `bin/provision` and `bin/teardown` parse `target.yaml` with PyYAML from the pixi
+  environment, where it is present only as a transitive dependency of `cfn-lint`. `pixi.toml` pins no
+  `pyyaml`. A `cfn-lint` bump that drops it breaks both scripts, and the pin belongs to whichever
+  later phase next edits `pixi.toml`.
 
 ### Phase 4 — Docker Hub target
 - Status: not started
