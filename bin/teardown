@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# pixi run and schema/target.json resolve against the repository rather than the caller's
+# directory.
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+usage() {
+  cat <<'USAGE'
+Usage: bin/teardown --target <name> --repo <owner>/<repo> --project <name>
+                    --region <region>
+
+Deletes what bin/provision created for one repository: the gha-<repo>-release stack, the
+role the stack retains, and the SSM parameters the profile declares. Leaves the consumer's
+repository secrets and variables alone.
+USAGE
+}
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+value_of() {
+  [[ $# -ge 2 && -n $2 ]] || die "$1 requires a value"
+  printf '%s' "$2"
+}
+
+target=''
+repo=''
+project=''
+region=''
+
+while (($#)); do
+  case $1 in
+    --target) target=$(value_of "$@"); shift 2 ;;
+    --repo) repo=$(value_of "$@"); shift 2 ;;
+    --project) project=$(value_of "$@"); shift 2 ;;
+    --region) region=$(value_of "$@"); shift 2 ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ -n $target && -n $repo && -n $project && -n $region ]] || {
+  usage >&2
+  exit 2
+}
+
+[[ $repo == */* && $repo != */*/* ]] || die "--repo must be <owner>/<repo>: $repo"
+repository_name=${repo#*/}
+stack_name="gha-${repository_name}-release"
+role_name="gha-${repository_name}-release"
+
+# This command deletes an IAM role by name, so the name it composed is checked against the
+# only shape bin/provision creates before anything is destroyed.
+[[ $stack_name =~ ^gha-.+-release$ ]] || die "refusing to act on stack $stack_name"
+
+target_file="targets/${target}/target.yaml"
+[[ -f $target_file ]] || die "no target profile at $target_file"
+pixi run check-jsonschema --schemafile schema/target.json "$target_file" >&2
+
+secret_records=$(
+  TARGET_FILE="$target_file" pixi run python -I - <<'PY'
+import os
+import sys
+
+import yaml
+
+with open(os.environ["TARGET_FILE"], encoding="utf-8") as handle:
+    profile = yaml.safe_load(handle)
+
+for secret in profile["secrets"]:
+    sys.stdout.write(f"{secret['path-template']}\n")
+PY
+)
+
+declare -a secret_paths=()
+while IFS= read -r template; do
+  [[ -n $template ]] || continue
+  secret_paths+=("${template//\{project\}/$project}")
+done <<<"$secret_records"
+
+printf 'About to delete, in the %s region:\n' "$region" >&2
+printf '  stack      %s\n' "$stack_name" >&2
+printf '  role       %s\n' "$role_name" >&2
+for path in "${secret_paths[@]}"; do
+  printf '  parameter  %s\n' "$path" >&2
+done
+read -r -p "Type ${stack_name} to confirm: " confirmation </dev/tty
+[[ $confirmation == "$stack_name" ]] || die 'not confirmed; nothing was deleted'
+
+aws cloudformation delete-stack --region "$region" --stack-name "$stack_name"
+aws cloudformation wait stack-delete-complete --region "$region" --stack-name "$stack_name"
+
+# The role carries DeletionPolicy: Retain, which the IMPORT change set required, so
+# delete-stack leaves it and its inline policy behind. A role cannot be deleted while it
+# holds one.
+if aws iam get-role-policy --role-name "$role_name" --policy-name release-credentials >/dev/null 2>&1; then
+  aws iam delete-role-policy --role-name "$role_name" --policy-name release-credentials
+fi
+if aws iam get-role --role-name "$role_name" >/dev/null 2>&1; then
+  aws iam delete-role --role-name "$role_name"
+fi
+
+# The stack never held the parameters: AWS::SSM::Parameter creates no SecureString.
+for path in "${secret_paths[@]}"; do
+  if aws ssm get-parameter --region "$region" --name "$path" >/dev/null 2>&1; then
+    aws ssm delete-parameter --region "$region" --name "$path"
+  fi
+done
+
+printf 'Deleted %s\n' "$stack_name"

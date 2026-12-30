@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Target profile",
+  "description": "What targets/<name>/target.yaml may declare: the SHA-pinned reusable workflow a consumer's role trusts, the sub context that bounds it, the credentials AWS holds for the destination, and the repository variables and secrets the consumer needs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "workflow-repository",
+    "workflow-path",
+    "sub-context",
+    "secrets"
+  ],
+  "properties": {
+    "workflow-repository": {
+      "description": "Repository whose releases define the trusted set.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"
+    },
+    "workflow-path": {
+      "description": "Reusable workflow in that repository. Renaming it breaks every consumer.",
+      "type": "string",
+      "pattern": "^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$"
+    },
+    "sub-context": {
+      "description": "Trailing context of the sub claim, such as ref:refs/tags/v*.",
+      "type": "string",
+      "minLength": 1
+    },
+    "secrets": {
+      "description": "Credentials bin/provision prompts for and writes as SecureString parameters. The role may read these and nothing else.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path-template",
+          "description"
+        ],
+        "properties": {
+          "path-template": {
+            "description": "Parameter path, with {project} replaced by bin/provision --project.",
+            "type": "string",
+            "pattern": "^/[A-Za-z0-9._/-]*\\{project\\}[A-Za-z0-9._/-]*$"
+          },
+          "description": {
+            "description": "Shown at the prompt and stored on the parameter. States which credential and which scope.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "repository-variables": {
+      "description": "Repository variables bin/provision writes on the consumer. AWS_REGION comes from --region; any other from --var NAME=value.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      }
+    },
+    "repository-secrets": {
+      "description": "Repository secrets bin/provision writes on the consumer. AWS_RELEASE_ROLE_ARN comes from the stack's RoleArn output.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      }
+    }
+  }
+}

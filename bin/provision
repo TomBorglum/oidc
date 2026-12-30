@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# pixi run, aws/role.yaml and schema/target.json all resolve against the repository rather
+# than the caller's directory.
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+baseline_stack='oidc-baseline'
+
+usage() {
+  cat <<'USAGE'
+Usage: bin/provision --target <name> --repo <owner>/<repo> --project <name>
+                     --region <region> [--var NAME=value]... [--dry-run]
+
+  --target    Profile under targets/, validated against schema/target.json.
+  --repo      Consumer repository the role is created for.
+  --project   Replaces {project} in each of the profile's secret paths.
+  --region    Region the stack and the SSM parameters are created in.
+  --var       Value for a repository variable the profile declares.
+  --dry-run   Render the artefacts to stdout, call no AWS API and write nothing.
+USAGE
+}
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+value_of() {
+  [[ $# -ge 2 && -n $2 ]] || die "$1 requires a value"
+  printf '%s' "$2"
+}
+
+target=''
+repo=''
+project=''
+region=''
+dry_run=false
+declare -a var_arguments=()
+
+while (($#)); do
+  case $1 in
+    --target) target=$(value_of "$@"); shift 2 ;;
+    --repo) repo=$(value_of "$@"); shift 2 ;;
+    --project) project=$(value_of "$@"); shift 2 ;;
+    --region) region=$(value_of "$@"); shift 2 ;;
+    --var) var_arguments+=("$(value_of "$@")"); shift 2 ;;
+    --dry-run) dry_run=true; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ -n $target && -n $repo && -n $project && -n $region ]] || {
+  usage >&2
+  exit 2
+}
+
+[[ $repo == */* && $repo != */*/* ]] || die "--repo must be <owner>/<repo>: $repo"
+repository_owner=${repo%%/*}
+repository_name=${repo#*/}
+stack_name="gha-${repository_name}-release"
+role_name="gha-${repository_name}-release"
+
+declare -A variable_overrides=()
+for pair in "${var_arguments[@]}"; do
+  [[ $pair == *=* ]] || die "--var expects NAME=value: $pair"
+  variable_overrides[${pair%%=*}]=${pair#*=}
+done
+
+# Step 1: the profile.
+
+target_file="targets/${target}/target.yaml"
+[[ -f $target_file ]] || die "no target profile at $target_file"
+# To stderr, so --dry-run writes the rendered artefacts to stdout and nothing else.
+pixi run check-jsonschema --schemafile schema/target.json "$target_file" >&2
+
+read_profile() {
+  TARGET_FILE="$target_file" pixi run python -I - <<'PY'
+import os
+import sys
+
+import yaml
+
+with open(os.environ["TARGET_FILE"], encoding="utf-8") as handle:
+    profile = yaml.safe_load(handle)
+
+for key in ("workflow-repository", "workflow-path", "sub-context"):
+    sys.stdout.write(f"{key}\t{profile[key]}\n")
+for secret in profile["secrets"]:
+    sys.stdout.write(f"secret\t{secret['path-template']}\t{secret['description']}\n")
+for key in ("repository-variables", "repository-secrets"):
+    for name in profile.get(key, []):
+        sys.stdout.write(f"{key}\t{name}\n")
+PY
+}
+
+workflow_repository=''
+workflow_path=''
+sub_context=''
+declare -a secret_paths=()
+declare -a secret_descriptions=()
+declare -a repository_variables=()
+declare -a repository_secrets=()
+
+profile_records=$(read_profile)
+while IFS=$'\t' read -r kind first second; do
+  case $kind in
+    workflow-repository) workflow_repository=$first ;;
+    workflow-path) workflow_path=$first ;;
+    sub-context) sub_context=$first ;;
+    secret)
+      secret_paths+=("${first//\{project\}/$project}")
+      secret_descriptions+=("$second")
+      ;;
+    repository-variables) repository_variables+=("$first") ;;
+    repository-secrets) repository_secrets+=("$first") ;;
+  esac
+done <<<"$profile_records"
+
+[[ -n $workflow_repository && -n $workflow_path && -n $sub_context && ${#secret_paths[@]} -gt 0 ]] ||
+  die "could not read $target_file"
+
+# Step 2: the values no template can resolve.
+
+stack_output() {
+  aws cloudformation describe-stacks --region "$region" --stack-name "$1" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text
+}
+
+if $dry_run; then
+  # The member account id is committed nowhere in this repository, so the fixtures this
+  # output is diffed against carry a placeholder wherever an AWS call would supply it.
+  partition='aws'
+  account_id='<account-id>'
+  ssm_key_arn='<ssm-key-arn>'
+  provider_arn='arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com'
+  printf '%s\n' \
+    'Rendering only: <account-id> and <ssm-key-arn> stand in for the AWS-derived values, and no AWS API was called.' >&2
+else
+  caller_arn=$(aws sts get-caller-identity --query Arn --output text)
+  partition=$(cut -d: -f2 <<<"$caller_arn")
+  account_id=$(cut -d: -f5 <<<"$caller_arn")
+  ssm_key_arn=$(aws kms describe-key --region "$region" --key-id alias/aws/ssm \
+    --query 'KeyMetadata.Arn' --output text)
+  provider_arn=$(stack_output "$baseline_stack" OidcProviderArn)
+  [[ $provider_arn == arn:* ]] || die "stack $baseline_stack exports no OidcProviderArn"
+fi
+
+repository_ids=$(gh api "repos/${repo}" --jq '"\(.owner.id) \(.id)"')
+read -r owner_id repository_id <<<"$repository_ids"
+[[ $owner_id =~ ^[0-9]+$ && $repository_id =~ ^[0-9]+$ ]] ||
+  die "could not read the owner and repository ids of $repo"
+
+# Step 3: the released commit the trust policy pins.
+
+released_commit() {
+  local repository=$1 tag object kind sha
+  tag=$(gh api "repos/${repository}/releases/latest" --jq .tag_name)
+  # A trust target has to be a commit an exact v<major>.<minor>.<patch> tag points at, so
+  # that no branch head and no unreleased commit can enter the policy.
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    die "the newest release of $repository is tagged '$tag', not v<major>.<minor>.<patch>"
+  object=$(gh api "repos/${repository}/git/ref/tags/${tag}" --jq '"\(.object.type) \(.object.sha)"')
+  read -r kind sha <<<"$object"
+  # An annotated tag points at a tag object whose own target is the commit. The release's
+  # target_commitish is not that commit: it records the branch the release was cut from.
+  while [[ $kind == tag ]]; do
+    object=$(gh api "repos/${repository}/git/tags/${sha}" --jq '"\(.object.type) \(.object.sha)"')
+    read -r kind sha <<<"$object"
+  done
+  [[ $kind == commit && $sha =~ ^[0-9a-f]{40}$ ]] ||
+    die "tag $tag of $repository does not resolve to a commit"
+  printf '%s' "$sha"
+}
+
+workflow_sha=$(released_commit "$workflow_repository")
+declare -a trusted_refs=("${workflow_repository}/${workflow_path}@${workflow_sha}")
+
+declare -a secret_arns=()
+for path in "${secret_paths[@]}"; do
+  secret_arns+=("arn:${partition}:ssm:${region}:${account_id}:parameter${path}")
+done
+
+join_commas() {
+  local IFS=,
+  printf '%s' "$*"
+}
+
+# aws/role.yaml declares these same two documents from the same parameter values. An IMPORT
+# change set compares neither against the live role, so a divergence between them surfaces
+# only as an AccessDenied on the first later update, when the bound service role is asked for
+# the iam:PutRolePolicy it does not hold.
+trust_policy_json() {
+  PROVIDER_ARN="$provider_arn" \
+    TRUSTED_REFS="$(printf '%s\n' "${trusted_refs[@]}")" \
+    SUBJECT="repo:${repository_owner}@${owner_id}/${repository_name}@${repository_id}:${sub_context}" \
+    pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {"Federated": os.environ["PROVIDER_ARN"]},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+                "StringEquals": {
+                    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                    "token.actions.githubusercontent.com:job_workflow_ref":
+                        os.environ["TRUSTED_REFS"].split(),
+                },
+                "StringLike": {
+                    "token.actions.githubusercontent.com:sub": os.environ["SUBJECT"],
+                },
+            },
+        },
+    ],
+}, indent=2))
+PY
+}
+
+inline_policy_json() {
+  SECRET_ARNS="$(printf '%s\n' "${secret_arns[@]}")" \
+    SSM_KEY_ARN="$ssm_key_arn" \
+    VIA_SERVICE="ssm.${region}.amazonaws.com" \
+    pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ReadReleaseSecrets",
+            "Effect": "Allow",
+            "Action": "ssm:GetParameter",
+            "Resource": os.environ["SECRET_ARNS"].split(),
+        },
+        {
+            "Sid": "DecryptThroughSsm",
+            "Effect": "Allow",
+            "Action": "kms:Decrypt",
+            "Resource": os.environ["SSM_KEY_ARN"],
+            "Condition": {
+                "StringEquals": {"kms:ViaService": os.environ["VIA_SERVICE"]},
+            },
+        },
+    ],
+}, indent=2))
+PY
+}
+
+trust_document=$(trust_policy_json)
+inline_document=$(inline_policy_json)
+
+declare -a stack_parameters=(
+  "RepositoryOwner=${repository_owner}"
+  "RepositoryName=${repository_name}"
+  "OwnerId=${owner_id}"
+  "RepositoryId=${repository_id}"
+  "SubContext=${sub_context}"
+  "TrustedWorkflowRefs=$(join_commas "${trusted_refs[@]}")"
+  "SecretParameterArns=$(join_commas "${secret_arns[@]}")"
+  "SsmKeyArn=${ssm_key_arn}"
+  "WorkflowRepository=${workflow_repository}"
+  "WorkflowPath=${workflow_path}"
+)
+
+if $dry_run; then
+  printf '===== %s =====\n' 'test/fixture-trust-policy.json'
+  printf '%s\n' "$trust_document"
+  printf '===== %s =====\n' 'test/fixture-inline-policy.json'
+  printf '%s\n' "$inline_document"
+  exit 0
+fi
+
+# Step 4: the credentials AWS holds for the destination.
+
+for index in "${!secret_paths[@]}"; do
+  path=${secret_paths[index]}
+  description=${secret_descriptions[index]}
+  printf '%s\n' "$description" >&2
+  # From the terminal alone: an argument reaches the process list, and a file or an
+  # environment variable outlives the run.
+  read -rs -p "Value for ${path}: " secret_value </dev/tty
+  printf '\n' >&2
+  [[ -n $secret_value ]] || die "no value was given for $path"
+  aws ssm put-parameter --region "$region" --name "$path" --description "$description" \
+    --type SecureString --tier Standard --overwrite --value "$secret_value" >/dev/null
+  secret_value=''
+  unset secret_value
+done
+
+# Step 5: the stack.
+
+if aws cloudformation describe-stacks --region "$region" --stack-name "$stack_name" >/dev/null 2>&1; then
+  # No --role-arn: the service role was bound when the stack was created and can be neither
+  # changed nor detached, so this update already runs as it.
+  aws cloudformation deploy --region "$region" \
+    --template-file aws/role.yaml \
+    --stack-name "$stack_name" \
+    --capabilities CAPABILITY_NAMED_IAM \
+    --no-fail-on-empty-changeset \
+    --parameter-overrides "${stack_parameters[@]}"
+else
+  service_role_arn=$(stack_output "$baseline_stack" CloudFormationServiceRoleArn)
+  [[ $service_role_arn == arn:* ]] ||
+    die "stack $baseline_stack exports no CloudFormationServiceRoleArn"
+
+  # The role and its inline policy are created here, under the operator's own credentials,
+  # because the service role attached below holds neither iam:CreateRole nor
+  # iam:PutRolePolicy. Withholding those is what stops a later template widening this role,
+  # so the stack imports the role rather than creating it.
+  aws iam create-role --role-name "$role_name" \
+    --description "Release credentials for ${repository_owner}/${repository_name}." \
+    --assume-role-policy-document "$trust_document" >/dev/null
+  aws iam put-role-policy --role-name "$role_name" \
+    --policy-name release-credentials \
+    --policy-document "$inline_document" >/dev/null
+
+  # JSON rather than the Key=Value form deploy takes above, because the shorthand parser
+  # create-change-set uses reads a comma inside a value as a field separator.
+  parameters_json=$(
+    STACK_PARAMETERS="$(printf '%s\n' "${stack_parameters[@]}")" pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps([
+    {"ParameterKey": key, "ParameterValue": value}
+    for key, value in (
+        line.split("=", 1) for line in os.environ["STACK_PARAMETERS"].splitlines() if line
+    )
+]))
+PY
+  )
+
+  change_set="import-$(date -u +%Y%m%d%H%M%S)"
+  aws cloudformation create-change-set --region "$region" \
+    --stack-name "$stack_name" \
+    --change-set-name "$change_set" \
+    --change-set-type IMPORT \
+    --template-body file://aws/role.yaml \
+    --role-arn "$service_role_arn" \
+    --capabilities CAPABILITY_NAMED_IAM \
+    --parameters "$parameters_json" \
+    --resources-to-import "[{\"ResourceType\":\"AWS::IAM::Role\",\"LogicalResourceId\":\"ConsumerRole\",\"ResourceIdentifier\":{\"RoleName\":\"${role_name}\"}}]" \
+    >/dev/null
+  aws cloudformation wait change-set-create-complete --region "$region" \
+    --stack-name "$stack_name" --change-set-name "$change_set"
+  aws cloudformation execute-change-set --region "$region" \
+    --stack-name "$stack_name" --change-set-name "$change_set"
+  aws cloudformation wait stack-import-complete --region "$region" --stack-name "$stack_name"
+fi
+
+# Step 6: what the consumer repository reads.
+
+role_arn=$(stack_output "$stack_name" RoleArn)
+[[ $role_arn == arn:* ]] || die "stack $stack_name reports no RoleArn"
+
+consumer_value() {
+  case $1 in
+    AWS_RELEASE_ROLE_ARN) printf '%s' "$role_arn" ;;
+    AWS_REGION) printf '%s' "$region" ;;
+    *)
+      [[ -v variable_overrides[$1] ]] ||
+        die "the profile declares $1, which nothing derives and no --var ${1}=<value> supplied"
+      printf '%s' "${variable_overrides[$1]}"
+      ;;
+  esac
+}
+
+for name in "${repository_variables[@]}"; do
+  value=$(consumer_value "$name")
+  gh variable set "$name" --repo "$repo" --body "$value"
+done
+
+for name in "${repository_secrets[@]}"; do
+  value=$(consumer_value "$name")
+  gh secret set "$name" --repo "$repo" --body "$value"
+done
+
+printf 'Provisioned %s as %s\n' "$stack_name" "$role_arn"

@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >-
+  The role one repository's release workflow assumes: trust in a SHA-pinned reusable
+  workflow, and read access to the SSM parameters its target profile declares. Names no
+  target.
+
+Parameters:
+  RepositoryOwner:
+    Type: String
+    Description: Owner of the consumer repository, as it appears in the sub claim.
+    MinLength: 1
+    MaxLength: 39
+    AllowedPattern: '^[A-Za-z0-9-]+$'
+
+  RepositoryName:
+    Type: String
+    Description: Consumer repository, as it appears in the sub claim and in the role name.
+    MinLength: 1
+    MaxLength: 100
+    AllowedPattern: '^[A-Za-z0-9._-]+$'
+
+  # The immutable sub form carries both ids, and neither is resolvable inside a template.
+  # They survive a rename of the owner or the repository, which the names do not.
+  OwnerId:
+    Type: String
+    Description: Numeric id of the consumer repository's owner.
+    AllowedPattern: '^[0-9]+$'
+
+  RepositoryId:
+    Type: String
+    Description: Numeric id of the consumer repository.
+    AllowedPattern: '^[0-9]+$'
+
+  SubContext:
+    Type: String
+    Description: Trailing context of the sub claim, such as ref:refs/tags/v*.
+    MinLength: 1
+    MaxLength: 200
+
+  # Whole refs rather than a prefix and a list of SHAs: CloudFormation cannot map a prefix
+  # over a list, and a ref string contains no comma. The 40-character commit SHA each one
+  # ends in is the whole of what bounds who may assume this role.
+  TrustedWorkflowRefs:
+    Type: CommaDelimitedList
+    Description: job_workflow_ref values admitted, each pinned to a commit.
+    AllowedPattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@[0-9a-f]{40}$'
+
+  SecretParameterArns:
+    Type: CommaDelimitedList
+    Description: SSM parameters this role may read.
+    AllowedPattern: '^arn:aws[a-z-]*:ssm:[a-z0-9-]+:[0-9]{12}:parameter/.+$'
+
+  # An IAM Resource must name a key ARN; alias/aws/ssm is not one, and a template cannot
+  # resolve it.
+  SsmKeyArn:
+    Type: String
+    Description: ARN of the alias/aws/ssm managed key.
+    AllowedPattern: '^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$'
+
+  WorkflowRepository:
+    Type: String
+    Description: Repository whose releases this stack's trusted set follows.
+    AllowedPattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+
+  WorkflowPath:
+    Type: String
+    Description: Reusable workflow file the trusted refs name.
+    AllowedPattern: '^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$'
+
+  BaselineStackName:
+    Type: String
+    Default: oidc-baseline
+    Description: Stack exporting the GitHub OIDC provider ARN.
+    MinLength: 1
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9-]*$'
+
+Resources:
+  # Created and populated by bin/provision with the workstation's own credentials, then
+  # imported, so Retain is not optional: an IMPORT change set refuses a resource without it,
+  # and bin/teardown is what deletes the role afterwards.
+  #
+  # Policies below has to render to the same document bin/provision passed to
+  # iam:PutRolePolicy. The import compares neither, so a divergence surfaces only as an
+  # AccessDenied on the first later update, when the bound service role is asked for an
+  # iam:PutRolePolicy it does not hold.
+  ConsumerRole:
+    Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RoleName: !Sub 'gha-${RepositoryName}-release'
+      Description: !Sub 'Release credentials for ${RepositoryOwner}/${RepositoryName}.'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Imported rather than passed as a parameter, so the baseline stack cannot be
+          # deleted while a consumer role still federates with its provider.
+          - Effect: Allow
+            Principal:
+              Federated: !ImportValue
+                Fn::Sub: '${BaselineStackName}-oidc-provider-arn'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              # StringEquals over an array is an OR, which is what lets an outgoing and an
+              # incoming commit be trusted together without a second statement and without
+              # a gap. sub and job_workflow_ref bound this role only together: sub alone
+              # admits any workflow in the repository, job_workflow_ref alone admits this
+              # workflow called from any repository.
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:job_workflow_ref: !Ref TrustedWorkflowRefs
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${RepositoryOwner}@${OwnerId}/${RepositoryName}@${RepositoryId}:${SubContext}'
+      Policies:
+        - PolicyName: release-credentials
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadReleaseSecrets
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Ref SecretParameterArns
+              # kms:ViaService confines the grant on the account-wide managed key to reads
+              # that arrive through SSM, which is the only path this role needs it for.
+              - Sid: DecryptThroughSsm
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref SsmKeyArn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+
+Outputs:
+  RoleArn:
+    Description: Written to the consumer's AWS_RELEASE_ROLE_ARN secret by bin/provision.
+    Value: !GetAtt ConsumerRole.Arn
+
+  # Read back by maintain-trust.yml to decide whose releases this stack's trusted set
+  # follows. Not exported: an export is account-unique, and one stack exists per consumer.
+  WorkflowRepository:
+    Description: Repository whose releases the trusted set follows.
+    Value: !Ref WorkflowRepository
+
+  WorkflowPath:
+    Description: Reusable workflow the trusted refs name.
+    Value: !Ref WorkflowPath
