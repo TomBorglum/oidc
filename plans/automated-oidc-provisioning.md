@@ -849,7 +849,9 @@ step 3's original baseline reported missing.
   SSM Parameter Store path, which an Azure Key Vault secret name does not match, and three
   `description` strings name `AWS_REGION` and `AWS_RELEASE_ROLE_ARN`. Splitting the
   provider-specific part into a schema `target.json` references waits for a second provider to
-  validate the abstraction against.
+  validate the abstraction against. A second provider would be added to support both rather than
+  to migrate off AWS, so the trust-maintenance loop stays single and the providers become a
+  called-by-name boundary, as `targets/<name>/post-provision` already is one level down.
 - Any target but Docker Hub. The profile mechanism admits more; only `targets/dockerhub/` is built.
 - A target needing native AWS permissions rather than a brokered credential, such as pushing to ECR.
   `aws/role.yaml` grants SSM reads and KMS decrypt, which is the shape of standing in for a provider
