@@ -322,7 +322,8 @@ schema. No departures.
 
 Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`. Steps 3 to 7 were
 retaken at `68e2932`, the base Phase 3 was cut from, because Phase 1 added the validators that
-step 3's original baseline reported missing.
+step 3's original baseline reported missing. Steps 4 to 7 were retaken again at `8db8cca`, the
+base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/provision`.
 
 1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
    Unchanged tree: `gh: Not Found (HTTP 404)`.
@@ -332,18 +333,20 @@ step 3's original baseline reported missing.
    Unchanged tree: `E0003 aws/role.yaml could not be processed by glob.glob`, exit 2.
 4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
    a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
-   Unchanged tree: `FileNotFoundError: [Errno 2] No such file or directory: 'schema/target.json'`.
+   Unchanged tree: `ok -- validation done`, exit 0. Phase 3 added the schema, so this step holds
+   at Phase 4's base and Phase 4 keeps it from regressing.
 5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
-   Unchanged tree: `zsh: no matches found: targets/*/target.yaml`, the glob never reaching the
+   Unchanged tree: `no matches found: targets/*/target.yaml`, exit 1, the glob never reaching the
    command.
 6. `grep -ciE 'docker[ -]?hub|dockerhub' aws/role.yaml aws/baseline.yaml
    .github/workflows/maintain-trust.yml` prints `0` for each file. The core is target-agnostic, and
-   this is what proves it rather than asserts it. Unchanged tree: `0` for `aws/baseline.yaml`,
-   with `No such file or directory` warnings for the other two.
+   this is what proves it rather than asserts it. Unchanged tree: `0` for `aws/role.yaml` and
+   `aws/baseline.yaml`, with a `No such file or directory` warning for
+   `.github/workflows/maintain-trust.yml`, which is Phase 5's.
 7. `bin/provision --dry-run --target dockerhub --repo TomBorglum/stock-picker --project
    stock-picker --region eu-north-1 --var DOCKERHUB_NAMESPACE=tomborglum` renders the trust policy,
    the inline policy and both scaffold files, and each matches its `test/fixture-*` byte for byte
-   under `diff`. Unchanged tree: `zsh: no such file or directory: bin/provision`.
+   under `diff`. Unchanged tree: `no target profile at targets/dockerhub/target.yaml`, exit 1.
 8. `grep -cE 'PutRolePolicy|AttachRolePolicy|PutUserPolicy|CreateRole' aws/baseline.yaml` prints
    `0`. The service role's permanent attachment makes its permission set the boundary, so an added
    policy-writing action here would silently reopen the escalation path.
@@ -783,7 +786,7 @@ step 3's original baseline reported missing.
   later phase next edits `pixi.toml`.
 
 ### Phase 4 — Docker Hub target
-- Status: not started
+- Status: in progress
 - Kind: feature
 - Deliverable: one command takes a repository from nothing to publishable on Docker Hub, with repository visibility set before the first push.
 - Complexity: standard
