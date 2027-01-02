@@ -432,34 +432,7 @@ for name in "${repository_secrets[@]}"; do
   gh secret set "$name" --repo "$repo" --body "$value"
 done
 
-# Step 7: the target's own work.
-
-# The profile's post-provision script reads its context from the environment:
-#   TARGET_REPO          <owner>/<repo>
-#   TARGET_PROJECT       --project
-#   TARGET_REGION        --region
-#   TARGET_SECRET_PATHS  the resolved secret paths, newline-separated, in profile order
-#   TARGET_VARIABLES     NAME=value per declared repository variable, newline-separated
-# Its stdout is what step 9 prints for the target, and its stderr passes through.
-target_report=''
-post_provision="targets/${target}/post-provision"
-if [[ -f $post_provision ]]; then
-  target_variables=''
-  for name in "${repository_variables[@]}"; do
-    value=$(consumer_value "$name")
-    target_variables+="${name}=${value}"$'\n'
-  done
-  target_report=$(
-    TARGET_REPO="$repo" \
-      TARGET_PROJECT="$project" \
-      TARGET_REGION="$region" \
-      TARGET_SECRET_PATHS="$(printf '%s\n' "${secret_paths[@]}")" \
-      TARGET_VARIABLES="$target_variables" \
-      "$post_provision"
-  )
-fi
-
-# Step 8: the consumer's pull request.
+# Step 7: the consumer's pull request.
 
 # JSON_<FIELD> environment variables become the lowercase fields of the body; an empty one is
 # omitted.
@@ -518,12 +491,11 @@ the image to build.
   )
 fi
 
-# Step 9: what provisioning established.
+# Step 8: what provisioning established.
 
 printf 'Role:                %s\n' "$role_name"
 printf 'Role ARN:            %s\n' "$role_arn"
 printf 'job_workflow_ref:    %s\n' "${trusted_refs[@]}"
 printf 'sub:                 %s\n' "$subject"
 printf 'Readable parameters: %s\n' "${secret_paths[@]}"
-[[ -z $target_report ]] || printf '%s\n' "$target_report"
 printf 'Pull request:        %s\n' "$pull_url"

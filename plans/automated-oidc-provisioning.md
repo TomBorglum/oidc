@@ -44,7 +44,7 @@ further mechanics:
 
 | Decision | Value | Why |
 | --- | --- | --- |
-| Core versus target | The core templates and `bin/provision` take the workflow ref, the `sub` context and the secret paths as parameters. A target profile is a schema-validated `targets/<name>/target.yaml` plus an optional `post-provision` script | Docker Hub is one destination. Hard-coding it into the role template or the reconciler would make a second destination a rewrite rather than a file |
+| Core versus target | The core templates and `bin/provision` take the workflow ref, the `sub` context and the secret paths as parameters. A target profile is a schema-validated `targets/<name>/target.yaml`, and a destination needing work the core cannot express gets a `post-provision` script called by name. None is built: Docker Hub needs none, and a hook with no profile behind it is untested code in the script that holds the credential | Docker Hub is one destination. Hard-coding it into the role template or the reconciler would make a second destination a rewrite rather than a file |
 | Generic grant | The core role template grants `ssm:GetParameter` on a parameterised list of paths and `kms:Decrypt` via `ssm` only | That is the generic shape of "AWS holds a credential for a provider that has no OIDC", which is why AWS is in this picture at all |
 | Trust set source | `workflows`' release history alone | A policy computed from consumer pins would let consumer write access widen trust; computed from releases it cannot |
 | Predecessor removal | On observed adoption, 30-day calendar backstop | Credential-rotation practice is verify-then-deactivate; the backstop forces an unmaintained consumer to move. Floor is the 7-day Dependabot cooldown plus a weekly cycle |
@@ -155,10 +155,11 @@ repository-secrets:
   - AWS_RELEASE_ROLE_ARN
 ```
 
-`targets/dockerhub/` declares no `post-provision`. The core calls one by name where a profile has
-one; this profile needs none, because provisioning makes no Docker Hub call and the repositories a
-release pushes to are not named until the consumer's maintainer fills `<directory>` in
-`.github/docker-hub-publish.yml`. The hook ships with no profile exercising it.
+`targets/dockerhub/` is `target.yaml` and `scaffold/` alone. Provisioning makes no Docker Hub call,
+and the repositories a release pushes to are not named until the consumer's maintainer fills
+`<directory>` in `.github/docker-hub-publish.yml`, so this profile needs no `post-provision` and
+`bin/provision` carries no hook to call one. The hook arrives with the first profile that has work
+for it, which is also the first thing that would exercise it.
 
 The caller scaffold `targets/dockerhub/scaffold/` holds the two files written into the consumer,
 fixed here rather than left to the implementer:
@@ -281,12 +282,11 @@ any variable the profile declares passed as `--var NAME=value`:
    converges it. The service role is bound by the import and is never passed again.
 6. Writes the repository secrets and variables the profile names, with `gh secret set` and
    `gh variable set`.
-7. Runs `targets/<target>/post-provision` if the profile has one.
-8. Opens a pull request on the consumer adding the profile's scaffold, pinned to the SHA from
+7. Opens a pull request on the consumer adding the profile's scaffold, pinned to the SHA from
    step 3. A pull request rather than a push, which `main-protection` forbids on a public consumer
    and which would bypass review on a private one.
-9. Prints what it established: the role, both trust claims, the pinned workflow ref, the parameter
-   paths the role may read, and whatever a profile's `post-provision` returned. Nothing about the
+8. Prints what it established: the role, both trust claims, the pinned workflow ref and the
+   parameter paths the role may read. Nothing about the
    consumer's own governance, which it neither set nor can soundly observe.
 
 `--dry-run` performs steps 1 to 3 and renders every artefact to stdout without writing anything,
@@ -412,9 +412,11 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
     the role requires; a ruleset call here would make `oidc` an enforcer of repository policy on
     repositories its operator may not own. Unchanged tree: `0`, the invariant holding before the
     step that could have broken it was written.
-17. `grep -rl 'hub.docker.com' bin targets` prints nothing and exits 1. Provisioning reaches Docker
-    Hub not at all: the precondition is the publishing workflow's, and a call from here would be
-    the creation this plan removed returning by another route. Unchanged tree:
+17. `grep -rl 'hub.docker.com\|post-provision' bin targets` prints nothing and exits 1.
+    Provisioning reaches Docker Hub not at all: the precondition is the publishing workflow's, and
+    a call from here would be the creation this plan removed returning by another route. The
+    second pattern holds the hook out with it, since a hook no profile declares is untested code
+    in the script that handles the credential. Unchanged tree:
     `ugrep: warning: targets: No such file or directory`, exit 2, `targets/` being Phase 4's.
 18. In `TomBorglum/workflows`,
     `awk '/- name: Read the Docker Hub PAT and log in/{f=1;next} f&&/^      - name:/{exit} f&&/v2\/namespaces/{c++} END{print c+0}' .github/workflows/docker-hub-publish.yml`
@@ -851,7 +853,7 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-4
 - PR: 8 — https://github.com/TomBorglum/oidc/pull/8
-- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline and `scaffold/`, and no `post-provision` — plus `bin/provision` steps 7 to 9 and their fixtures, and the `README.md` section naming the consumer-side controls the trust policy does not bound. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7, 16, 17.
+- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline and `scaffold/` — plus `bin/provision` steps 7 and 8 and their fixtures, and the `README.md` section naming the consumer-side controls the trust policy does not bound. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7, 16, 17.
 - Notes: Round trips: 0. Eight changed files, plan excluded, inside the ten-file cap.
   Verification 3, 4, 5, 6, 7, 16 and 17 all pass against the committed tree. Verification 7's four
   sections were split from the `--dry-run` output on their `===== <path> =====` headers and each
@@ -867,7 +869,11 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
   carry the reasoning. The repository it created, `<namespace>/<--project>`, was a name
   `docker-hub-publish.yml` never pushes to, which composes `<namespace>/<repository>-<directory>`
   from `meta`'s one step, so the creation was wrong as well as presumptuous. Phase 8 now enforces
-  what it was reaching for, in the only place that can.
+  what it was reaching for, in the only place that can. `bin/provision`'s hook for calling a
+  `post-provision` went with the script: with no profile declaring one it was committed
+  unexercised, which "Nothing lands without its caller" forbids and which would have put
+  seventeen untested lines in the script that handles the credential. The steps renumber to 1
+  through 8.
   Settled in implementation, none of it fixed by the plan: the scaffold's substituted values are
   brace tokens (`{project}`, `{workflow-repository}`, `{workflow-path}`, `{workflow-sha}`,
   `{workflow-version}`) while `<directory>` stays angle-bracketed, which is what distinguishes
@@ -875,9 +881,7 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
   `TARGET_*` environment variables and returns the hook's stdout into step 9's report, so a profile
   reports its destination without the core knowing it; `released_commit` now prints `<sha> <tag>`,
   the scaffold needing the tag for the `uses:` comment and the schema URL.
-  Carried forward: step 7's hook ships with no profile declaring one, so it is committed
-  unexercised; Decision "Core versus target" makes it part of the core contract, and the next
-  profile is what exercises it. `bin/provision` names `.github/docker-hub-publish.yml` twice — in
+  Carried forward: `bin/provision` names `.github/docker-hub-publish.yml` twice — in
   the `--dry-run` fixture mapping and in the consumer pull request's body — so the core carries two
   Docker Hub literals. Verification 6 covers the templates and `maintain-trust.yml` rather than
   `bin/provision`, so nothing fails, and a second target degrades gracefully: its scaffold renders
@@ -885,7 +889,7 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
   name derived from the scaffold path and a pull request body the profile supplies. For Phase 8:
   `curl --header @<(…)` was confirmed against a real request during this phase, before the deletion
   — the bearer token reaches the wire and never a command line. Also untested against live
-  services: steps 7 to 9 ran against stubbed `aws` and `gh` alone, so the first real run is the
+  services: steps 7 and 8 ran against stubbed `aws` and `gh` alone, so the first real run is the
   first exercise of the contents API rerun path.
 
 ### Phase 5 — Trust maintenance
@@ -957,7 +961,7 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
   provider-specific part into a schema `target.json` references waits for a second provider to
   validate the abstraction against. A second provider would be added to support both rather than
   to migrate off AWS, so the trust-maintenance loop stays single and the providers become a
-  called-by-name boundary, as `targets/<name>/post-provision` already is one level down.
+  called-by-name boundary, as `targets/<name>/post-provision` is specified to be one level down.
 - Any target but Docker Hub. The profile mechanism admits more; only `targets/dockerhub/` is built.
 - A target needing native AWS permissions rather than a brokered credential, such as pushing to ECR.
   `aws/role.yaml` grants SSM reads and KMS decrypt, which is the shape of standing in for a provider
