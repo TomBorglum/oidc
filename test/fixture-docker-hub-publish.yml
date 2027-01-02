@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TomBorglum/workflows/v2.1.1/schema/docker-hub-publish.json
+images:
+  directories:
+    <directory>:

@@ -172,10 +172,11 @@ released_commit() {
   done
   [[ $kind == commit && $sha =~ ^[0-9a-f]{40}$ ]] ||
     die "tag $tag of $repository does not resolve to a commit"
-  printf '%s' "$sha"
+  printf '%s %s' "$sha" "$tag"
 }
 
-workflow_sha=$(released_commit "$workflow_repository")
+released=$(released_commit "$workflow_repository")
+read -r workflow_sha workflow_version <<<"$released"
 declare -a trusted_refs=("${workflow_repository}/${workflow_path}@${workflow_sha}")
 
 declare -a secret_arns=()
@@ -192,10 +193,12 @@ join_commas() {
 # change set compares neither against the live role, so a divergence between them surfaces
 # only as an AccessDenied on the first later update, when the bound service role is asked for
 # the iam:PutRolePolicy it does not hold.
+subject="repo:${repository_owner}@${owner_id}/${repository_name}@${repository_id}:${sub_context}"
+
 trust_policy_json() {
   PROVIDER_ARN="$provider_arn" \
     TRUSTED_REFS="$(printf '%s\n' "${trusted_refs[@]}")" \
-    SUBJECT="repo:${repository_owner}@${owner_id}/${repository_name}@${repository_id}:${sub_context}" \
+    SUBJECT="$subject" \
     pixi run python -I - <<'PY'
 import json
 import os
@@ -254,6 +257,43 @@ print(json.dumps({
 PY
 }
 
+# Each token is replaced by one literal match, so the ${{ }} expressions a scaffold file
+# carries for GitHub survive, and so does an angle-bracketed value left for the maintainer.
+render_scaffold() {
+  SCAFFOLD_FILE="targets/${target}/scaffold/$1" \
+    PROJECT="$project" \
+    WORKFLOW_REPOSITORY="$workflow_repository" \
+    WORKFLOW_PATH="$workflow_path" \
+    WORKFLOW_SHA="$workflow_sha" \
+    WORKFLOW_VERSION="$workflow_version" \
+    pixi run python -I - <<'PY'
+import os
+import re
+import sys
+
+values = {
+    "project": os.environ["PROJECT"],
+    "workflow-repository": os.environ["WORKFLOW_REPOSITORY"],
+    "workflow-path": os.environ["WORKFLOW_PATH"],
+    "workflow-sha": os.environ["WORKFLOW_SHA"],
+    "workflow-version": os.environ["WORKFLOW_VERSION"],
+}
+
+with open(os.environ["SCAFFOLD_FILE"], encoding="utf-8") as handle:
+    text = handle.read()
+
+sys.stdout.write(re.sub(r"\{(" + "|".join(values) + r")\}", lambda m: values[m.group(1)], text))
+PY
+}
+
+# Workflow first, then its configuration, which is the order the fixtures are listed in.
+declare -a scaffold_files=()
+if [[ -d targets/${target}/scaffold ]]; then
+  mapfile -t scaffold_files < <(
+    find "targets/${target}/scaffold" -type f -printf '%P\n' | LC_ALL=C sort -r
+  )
+fi
+
 trust_document=$(trust_policy_json)
 inline_document=$(inline_policy_json)
 
@@ -275,6 +315,15 @@ if $dry_run; then
   printf '%s\n' "$trust_document"
   printf '===== %s =====\n' 'test/fixture-inline-policy.json'
   printf '%s\n' "$inline_document"
+  for file in "${scaffold_files[@]}"; do
+    case $file in
+      .github/workflows/release.yml) fixture='test/fixture-release-workflow.yml' ;;
+      .github/docker-hub-publish.yml) fixture='test/fixture-docker-hub-publish.yml' ;;
+      *) fixture=$file ;;
+    esac
+    printf '===== %s =====\n' "$fixture"
+    render_scaffold "$file"
+  done
   exit 0
 fi
 
@@ -383,4 +432,70 @@ for name in "${repository_secrets[@]}"; do
   gh secret set "$name" --repo "$repo" --body "$value"
 done
 
-printf 'Provisioned %s as %s\n' "$stack_name" "$role_arn"
+# Step 7: the consumer's pull request.
+
+# JSON_<FIELD> environment variables become the lowercase fields of the body; an empty one is
+# omitted.
+json_body() {
+  pixi run python -I - <<'PY'
+import json
+import os
+
+print(json.dumps({
+    key[len("JSON_"):].lower(): value
+    for key, value in os.environ.items()
+    if key.startswith("JSON_") and value
+}))
+PY
+}
+
+default_branch=$(gh api "repos/${repo}" --jq .default_branch)
+base_commit=$(gh api "repos/${repo}/git/ref/heads/${default_branch}" --jq .object.sha)
+scaffold_branch='oidc-provisioning'
+
+if ! gh api "repos/${repo}/git/ref/heads/${scaffold_branch}" >/dev/null 2>&1; then
+  JSON_REF="refs/heads/${scaffold_branch}" JSON_SHA="$base_commit" json_body |
+    gh api --method POST "repos/${repo}/git/refs" --input - >/dev/null
+fi
+
+for file in "${scaffold_files[@]}"; do
+  existing_sha=$(gh api "repos/${repo}/contents/${file}?ref=${scaffold_branch}" --jq .sha 2>/dev/null || true)
+  JSON_MESSAGE="ci: add ${file}" \
+    JSON_BRANCH="$scaffold_branch" \
+    JSON_SHA="$existing_sha" \
+    JSON_CONTENT="$(render_scaffold "$file" | base64 -w0)" \
+    json_body |
+    gh api --method PUT "repos/${repo}/contents/${file}" --input - >/dev/null
+done
+
+pull_url=$(gh api "repos/${repo}/pulls?state=open&head=${repository_owner}:${scaffold_branch}" \
+  --jq '.[0].html_url // empty')
+if [[ -z $pull_url ]]; then
+  pull_body=$(printf 'Filled in by `bin/provision`:
+
+- `%s/%s`, pinned to `%s` (%s)
+- the project name `%s`, in the SSM parameter path
+- the repository variables `%s` and the repository secrets `%s`, already written
+
+Left for the maintainer: `<directory>` in `.github/docker-hub-publish.yml`, the directory of
+the image to build.
+' "$workflow_repository" "$workflow_path" "$workflow_sha" "$workflow_version" "$project" \
+    "$(join_commas "${repository_variables[@]}")" "$(join_commas "${repository_secrets[@]}")")
+  pull_url=$(
+    JSON_TITLE='ci: add release publishing' \
+      JSON_HEAD="$scaffold_branch" \
+      JSON_BASE="$default_branch" \
+      JSON_BODY="$pull_body" \
+      json_body |
+      gh api --method POST "repos/${repo}/pulls" --input - --jq .html_url
+  )
+fi
+
+# Step 8: what provisioning established.
+
+printf 'Role:                %s\n' "$role_name"
+printf 'Role ARN:            %s\n' "$role_arn"
+printf 'job_workflow_ref:    %s\n' "${trusted_refs[@]}"
+printf 'sub:                 %s\n' "$subject"
+printf 'Readable parameters: %s\n' "${secret_paths[@]}"
+printf 'Pull request:        %s\n' "$pull_url"

@@ -42,6 +42,26 @@ neither attaches a service role to an existing stack nor detaches one, so the pe
 above are what any future version of a per-repository template can do, whoever triggers the
 update. Widening them widens every consumer role with them.
 
+## What the trust policy does not bound
+
+The trust policy bounds which workflow may assume a consumer's role, from which repository, and
+at which ref pattern. It does not bound who in that repository may produce such a ref. The role
+is granted to the repository rather than to a person, so whoever can create a `v*` tag chooses
+the commit that is built and pushed.
+
+Closing that is the consumer owner's, and several mechanisms do it:
+
+| Mechanism | Effect |
+| --- | --- |
+| A tag ruleset carrying the `creation` rule on `refs/tags/v*`, bypassed by the release App | Only the release automation creates a version tag, so a tag points at a commit that reached the default branch |
+| Restricting who holds write access | A repository with one maintainer has no gap to close |
+| A deployment environment with required reviewers on the release job | The release waits for approval after the tag exists |
+| An organisation-level ruleset | The first mechanism, administered outside the repository |
+
+`bin/provision` applies none of them and reports on none of them. A check for the ruleset alone
+would report a repository closing the gap by another mechanism as exposed. Rulesets also need
+GitHub Pro on a private repository.
+
 ## Repository configuration
 
 | Secret | Read by |
