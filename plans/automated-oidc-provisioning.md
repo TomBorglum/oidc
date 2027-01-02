@@ -361,18 +361,21 @@ retaken at `68e2932`, the base Phase 3 was cut from, because Phase 1 added the v
 step 3's original baseline reported missing. Steps 4 to 7 were retaken again at `8db8cca`, the
 base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/provision`.
 Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 against
-`b1fc1ce` of `TomBorglum/workflows`.
+`b1fc1ce` of `TomBorglum/workflows`. Steps 3, 4 and 6 were retaken at `0c206f3`, the base Phase 5
+was cut from, because Phase 3 added `aws/role.yaml`, which step 3's previous baseline reported
+missing.
 
 1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
    Unchanged tree: `gh: Not Found (HTTP 404)`.
 2. `gh api repos/TomBorglum/oidc/rulesets --jq '[.[].name] | sort'` prints
    `["main-protection","released-versions","version-tags"]`. Unchanged tree: `404`, as above.
 3. `pixi run cfn-lint aws/baseline.yaml aws/role.yaml` exits 0 with no finding.
-   Unchanged tree: `E0003 aws/role.yaml could not be processed by glob.glob`, exit 2.
+   Unchanged tree: no output, exit 0. Phase 3 added `aws/role.yaml`, so this step holds at
+   Phase 5's base and Phase 5 keeps it from regressing.
 4. `pixi run check-jsonschema --check-metaschema schema/target.json` exits 0. A schema that is not
    a valid schema accepts anything, so the instance check in step 5 proves nothing without this one.
    Unchanged tree: `ok -- validation done`, exit 0. Phase 3 added the schema, so this step holds
-   at Phase 4's base and Phase 4 keeps it from regressing.
+   at Phase 4's and Phase 5's base alike, and each keeps it from regressing.
 5. `pixi run check-jsonschema --schemafile schema/target.json targets/*/target.yaml` exits 0.
    Unchanged tree: `no matches found: targets/*/target.yaml`, exit 1, the glob never reaching the
    command.
@@ -893,7 +896,7 @@ Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 
   first exercise of the contents API rerun path.
 
 ### Phase 5 — Trust maintenance
-- Status: not started
+- Status: in progress
 - Kind: feature
 - Deliverable: a release of a target's workflow repository reaches every consumer's trust policy without intervention, and superseded commits leave it.
 - Complexity: complex — writes the security boundary from CI, under the narrow role Phase 1 created.
