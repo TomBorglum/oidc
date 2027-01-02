@@ -70,7 +70,9 @@ Settled at Phase 4, when the implementation reached it:
 
 | Decision | Value | Why |
 | --- | --- | --- |
-| Docker Hub repository visibility | `targets/dockerhub/post-provision` reads `.private` from `gh api repos/<owner>/<repo>` and creates the Docker Hub repository private for a private consumer and public for a public one | An image is then never more visible than the source it was built from, and no new input is needed. A free personal account allows one private repository, so a second private consumer meets the refusal the profile already reports rather than failing |
+| Docker Hub repository creation | `oidc` creates none, and `targets/dockerhub/` declares no `post-provision`, so provisioning makes no Docker Hub call | Creating a repository in the operator's namespace is a write the provisioner does not need, and it carried a visibility policy belonging to whoever owns the namespace. It was also wrong: `docker-hub-publish.yml` composes each name as `<namespace>/<repository>-<directory>`, so the `<namespace>/<project>` repository the profile created was never pushed to. The directories are filled by the consumer's maintainer after provisioning, so no name a gate could check is knowable at provisioning time |
+| Where the precondition is enforced | `.github/workflows/docker-hub-publish.yml` refuses the release when any repository its tags name is absent from Docker Hub, checked before an image is downloaded | Docker Hub creates a repository on first push and offers no account setting to refuse, so the only place the creation can be prevented is the job that would cause it. The consumer's own caller workflow cannot host the check: the trust policy pins `job_workflow_ref` to the reusable workflow, so no job outside it can assume the role and read the PAT |
+| What the precondition checks | Existence alone, for every image and compose repository the release will push to | Visibility is the namespace owner's, declared at Docker Hub rather than inferred from the source repository; checking it would give `oidc` an opinion about the destination again. Both directory sets are covered because both are pushed |
 
 Immaterial choices made without asking: `/home/tombo/projects/oidc` as the workstation clone,
 mirroring `/home/tombo/projects/workflows`; `aws/baseline.yaml` and `aws/role.yaml` as template names,
@@ -153,11 +155,10 @@ repository-secrets:
   - AWS_RELEASE_ROLE_ARN
 ```
 
-`targets/dockerhub/post-provision` holds what only this destination needs: creating the Docker Hub
-repository so visibility is set before the first push, since Docker Hub creates one implicitly on
-first push and defaults it to public. It mirrors the consumer's GitHub visibility, private for
-private and public for public. It runs with the PAT already supplied, reports a refusal
-rather than failing, and the core never calls it except by name from the profile.
+`targets/dockerhub/` declares no `post-provision`. The core calls one by name where a profile has
+one; this profile needs none, because provisioning makes no Docker Hub call and the repositories a
+release pushes to are not named until the consumer's maintainer fills `<directory>` in
+`.github/docker-hub-publish.yml`. The hook ships with no profile exercising it.
 
 The caller scaffold `targets/dockerhub/scaffold/` holds the two files written into the consumer,
 fixed here rather than left to the implementer:
@@ -200,6 +201,33 @@ images:
   directories:
     <directory>:
 ```
+
+### What the publishing workflow refuses
+
+Docker Hub creates a repository on first push and has no account setting to refuse, so
+`.github/workflows/docker-hub-publish.yml` refuses instead. Its `push` job already derives every
+repository the release will push to from one composition step, as
+`<namespace>/<repository>-<directory>` per image directory and per compose directory, and carries
+them as the `image-list` and `compose-list` outputs of `meta`. The gate reads both, skipping an
+empty one, and for each name calls:
+
+```
+HEAD https://hub.docker.com/v2/namespaces/<namespace>/repositories/<repository>
+```
+
+`200` passes. `404` fails the release naming the repository. Any other status fails naming the
+status: an unproven precondition is a refusal, not a pass.
+
+The gate goes in `Read the Docker Hub PAT and log in`, the first step of the trusted job, so a
+missing repository fails before an image is downloaded, for the reason the SSM path check is
+already first. That step's standing constraint is that the PAT occupies no variable, output or
+file, and the gate keeps it: a second `aws ssm get-parameter` pipes into
+`jq -Rn --arg identifier "$DOCKERHUB_NAMESPACE" '{identifier: $identifier, secret: input}'`, whose
+output goes to `curl --data @-`, and the bearer token from `POST /v2/auth/token` reaches `curl`
+through `--header @-`. Neither secret reaches a command line.
+
+A consumer adopting the release that carries the gate needs its trust policy repointed at that
+commit, which is what Phase 5 already does for every release.
 
 ### What CloudFormation holds, and what it does not
 
@@ -258,7 +286,7 @@ any variable the profile declares passed as `--var NAME=value`:
    step 3. A pull request rather than a push, which `main-protection` forbids on a public consumer
    and which would bypass review on a private one.
 9. Prints what it established: the role, both trust claims, the pinned workflow ref, the parameter
-   paths the role may read, and the destination repository's visibility. Nothing about the
+   paths the role may read, and whatever a profile's `post-provision` returned. Nothing about the
    consumer's own governance, which it neither set nor can soundly observe.
 
 `--dry-run` performs steps 1 to 3 and renders every artefact to stdout without writing anything,
@@ -293,7 +321,7 @@ In `TomBorglum/oidc`, created by Phase 1:
 | `aws/baseline.yaml` | The `token.actions.githubusercontent.com` OIDC provider, the CloudFormation service role, the maintenance role and its trust policy |
 | `aws/role.yaml` | The generic per-repository role, trust policy and SSM and KMS inline policy. Names no target |
 | `schema/target.json` | What a `target.yaml` may declare |
-| `targets/dockerhub/target.yaml`, `post-provision`, `scaffold/` | The first profile |
+| `targets/dockerhub/target.yaml`, `scaffold/` | The first profile |
 | `bin/provision`, `bin/teardown` | The workstation commands |
 | `.github/workflows/maintain-trust.yml` | Release-triggered and scheduled stack updates, and the drift diff |
 | `test/fixture-*` | Rendered artefacts the `--dry-run` output is diffed against |
@@ -310,16 +338,17 @@ rather than copied. Dependabot's `github-actions` ecosystem is what keeps the `u
 updater callers current, so the three exact pins in `pixi.toml` and the one in `.envrc` are reached
 by the updaters and the updaters themselves by Dependabot.
 
-In `TomBorglum/workflows`, Phase 8:
+In `TomBorglum/workflows`, Phases 8 and 9:
 
 | Path | Change |
 | --- | --- |
 | `docs/docker-hub-publish.md` | §"The AWS objects" loses the policy JSON, the wizard steps and the Access Analyzer notes, and keeps what a caller provides, why `sub` and `job_workflow_ref` are a boundary only together, the rename warning, the claim-dump diagnosis and the verification commands. §"Restricting who can create tags" states what a private repository cannot enforce |
 | `README.md` | Pinning table: `@<sha>` becomes the rule for `docker-hub-publish`, replacing the `@v1.2.3` exception |
+| `.github/workflows/docker-hub-publish.yml` | `Read the Docker Hub PAT and log in` gains the existence gate of §"What the publishing workflow refuses". No input, no permission and no other step changes |
 
-`schema/docker-hub-publish.json` and `.github/workflows/docker-hub-publish.yml` are unchanged.
-Renaming either breaks every consumer, since the profile's `workflow-path` names it; Phase 5 asserts
-it still resolves at the pinned SHA.
+`schema/docker-hub-publish.json` is unchanged, and neither file is renamed. Renaming either breaks
+every consumer, since the profile's `workflow-path` names it; Phase 5 asserts it still resolves at
+the pinned SHA.
 
 Authoring rules: `~/.claude/rules/authored-documents.md` for every markdown file, and
 `~/.claude/rules/code-comments.md` for the templates, the shell, the workflow YAML and the JSON
@@ -331,6 +360,8 @@ Baselines were taken at `b1fc1ce` on branch `worktree-automate-oidc`. Steps 3 to
 retaken at `68e2932`, the base Phase 3 was cut from, because Phase 1 added the validators that
 step 3's original baseline reported missing. Steps 4 to 7 were retaken again at `8db8cca`, the
 base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/provision`.
+Steps 17 to 19 were added at Phase 4's gate: step 17 against `8db8cca`, step 18 against
+`b1fc1ce` of `TomBorglum/workflows`.
 
 1. `gh api repos/TomBorglum/oidc --jq .full_name` prints `TomBorglum/oidc`.
    Unchanged tree: `gh: Not Found (HTTP 404)`.
@@ -381,6 +412,20 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
     the role requires; a ruleset call here would make `oidc` an enforcer of repository policy on
     repositories its operator may not own. Unchanged tree: `0`, the invariant holding before the
     step that could have broken it was written.
+17. `grep -rl 'hub.docker.com' bin targets` prints nothing and exits 1. Provisioning reaches Docker
+    Hub not at all: the precondition is the publishing workflow's, and a call from here would be
+    the creation this plan removed returning by another route. Unchanged tree:
+    `ugrep: warning: targets: No such file or directory`, exit 2, `targets/` being Phase 4's.
+18. In `TomBorglum/workflows`,
+    `awk '/- name: Read the Docker Hub PAT and log in/{f=1;next} f&&/^      - name:/{exit} f&&/v2\/namespaces/{c++} END{print c+0}' .github/workflows/docker-hub-publish.yml`
+    prints a non-zero count. The gate is worthless in a later step, because `docker login` is what
+    the creation follows from, and worthless in a job the trust policy does not pin. Unchanged
+    tree: `0`, at `b1fc1ce`.
+19. Judgement: in `TomBorglum/workflows`, the `Read the Docker Hub PAT and log in` step of
+    `.github/workflows/docker-hub-publish.yml`. Every name in `image-list` and `compose-list` is
+    checked, an empty list is skipped rather than iterated as one empty name, a status that is
+    neither `200` nor `404` fails the job, and no refusal message carries the PAT or the bearer
+    token. The PAT still occupies no variable, output or file.
 
 ## Phases
 
@@ -800,15 +845,15 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
 ### Phase 4 — Docker Hub target
 - Status: awaiting gate
 - Kind: feature
-- Deliverable: one command takes a repository from nothing to publishable on Docker Hub, with repository visibility set before the first push.
+- Deliverable: one command takes a repository from nothing to publishable on Docker Hub, the Docker Hub repositories excepted, which their owner creates.
 - Complexity: standard
 - Agent: implement-standard
 - Gate: PR
 - Branch: feat/automated-oidc-provisioning-phase-4
 - PR: 8 — https://github.com/TomBorglum/oidc/pull/8
-- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline, `post-provision`, `scaffold/` — plus `bin/provision` steps 7 to 9 and their fixtures, and the `README.md` section naming the consumer-side controls the trust policy does not bound. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7, 16.
-- Notes: Round trips: 0. Nine changed files, plan excluded, inside the ten-file cap.
-  Verification 3, 4, 5, 6, 7 and 16 all pass against the committed tree. Verification 7's four
+- Scope: `targets/dockerhub/` entire — `target.yaml` with its `# yaml-language-server: $schema=../../schema/target.json` modeline and `scaffold/`, and no `post-provision` — plus `bin/provision` steps 7 to 9 and their fixtures, and the `README.md` section naming the consumer-side controls the trust policy does not bound. Adds Verification 5 to the `Schemas` job Phase 3 created, which is the first phase at which `targets/*/target.yaml` matches anything. Covered by Verification 4, 5, 6, 7, 16, 17.
+- Notes: Round trips: 0. Eight changed files, plan excluded, inside the ten-file cap.
+  Verification 3, 4, 5, 6, 7, 16 and 17 all pass against the committed tree. Verification 7's four
   sections were split from the `--dry-run` output on their `===== <path> =====` headers and each
   diffed identically against its fixture; the two Phase 3 fixtures are unchanged.
   Settled at the gate, after the plan's old step 8 was put to the user: `oidc` enforces no
@@ -817,27 +862,31 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
   section carry the reasoning. The tag-authority gap is real and stated; a check for a tag ruleset
   alone would report a repository closing it by restricted write access or a reviewed deployment
   environment as exposed, and an unsound line printed beside sound ones devalues all of them.
+  Settled at the gate, second round: the profile no longer creates the Docker Hub repository.
+  `targets/dockerhub/post-provision` is deleted and the three Decisions at the end of that table
+  carry the reasoning. The repository it created, `<namespace>/<--project>`, was a name
+  `docker-hub-publish.yml` never pushes to, which composes `<namespace>/<repository>-<directory>`
+  from `meta`'s one step, so the creation was wrong as well as presumptuous. Phase 8 now enforces
+  what it was reaching for, in the only place that can.
   Settled in implementation, none of it fixed by the plan: the scaffold's substituted values are
   brace tokens (`{project}`, `{workflow-repository}`, `{workflow-path}`, `{workflow-sha}`,
   `{workflow-version}`) while `<directory>` stays angle-bracketed, which is what distinguishes
-  what provisioning fills from what the maintainer does; the profile's `post-provision` reads its
-  context from five `TARGET_*` environment variables and returns its own report lines on stdout,
-  so step 9 prints them without the core knowing the destination; `released_commit` now prints
-  `<sha> <tag>`, the scaffold needing the tag for the `uses:` comment and the schema URL;
-  `post-provision` reads the PAT back from SSM rather than taking it from the core, which clears it
-  in step 4; a failed token exchange is reported like a failed creation and exits 0; the Docker Hub
-  repository is named for `--project`, so a consumer building several images finishes the rest by
-  hand from the report. `curl --header @<(…)` was confirmed against a real request: the bearer
-  token reaches the wire and never a command line.
-  Carried forward: `bin/provision` names `.github/docker-hub-publish.yml` twice — in the
-  `--dry-run` fixture mapping and in the consumer pull request's body — so the core carries two
+  what provisioning fills from what the maintainer does; `bin/provision`'s step 7 passes five
+  `TARGET_*` environment variables and returns the hook's stdout into step 9's report, so a profile
+  reports its destination without the core knowing it; `released_commit` now prints `<sha> <tag>`,
+  the scaffold needing the tag for the `uses:` comment and the schema URL.
+  Carried forward: step 7's hook ships with no profile declaring one, so it is committed
+  unexercised; Decision "Core versus target" makes it part of the core contract, and the next
+  profile is what exercises it. `bin/provision` names `.github/docker-hub-publish.yml` twice — in
+  the `--dry-run` fixture mapping and in the consumer pull request's body — so the core carries two
   Docker Hub literals. Verification 6 covers the templates and `maintain-trust.yml` rather than
   `bin/provision`, so nothing fails, and a second target degrades gracefully: its scaffold renders
   under the default branch of that `case` and no fixture is claimed. The clean fix is a fixture
-  name derived from the scaffold path and a pull request body the profile supplies. Also untested
-  against live services: steps 7 to 9 and `post-provision`'s Docker Hub calls ran against stubbed
-  `aws`, `gh` and `curl` alone, so the first real run is the first exercise of the contents API
-  rerun path and of Docker Hub's responses.
+  name derived from the scaffold path and a pull request body the profile supplies. For Phase 8:
+  `curl --header @<(…)` was confirmed against a real request during this phase, before the deletion
+  — the bearer token reaches the wire and never a command line. Also untested against live
+  services: steps 7 to 9 ran against stubbed `aws` and `gh` alone, so the first real run is the
+  first exercise of the contents API rerun path.
 
 ### Phase 5 — Trust maintenance
 - Status: not started
@@ -875,16 +924,28 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
 - Scope: `maintain-trust.yml` step 6, `iam:GetRole` added to the maintenance role in `aws/baseline.yaml`, and fixtures for a matching and a diverged policy. Covered by Verification 3, 4, 8.
 - Notes: —
 
-### Phase 8 — Documentation in workflows
+### Phase 8 — Push-time repository precondition
+- Status: not started
+- Kind: feature
+- Deliverable: a release refuses to publish to a Docker Hub repository that does not already exist, so no push creates one.
+- Complexity: complex — changes the one step of the trusted job that handles the credential, in the repository every consumer pins.
+- Agent: implement-complex
+- Gate: PR
+- Branch: feat/automated-oidc-provisioning-phase-8
+- PR: —
+- Scope: the existence gate of §"What the publishing workflow refuses", inside `Read the Docker Hub PAT and log in` in `TomBorglum/workflows/.github/workflows/docker-hub-publish.yml`, and nothing else in that file. Opens its pull request in `TomBorglum/workflows`; its plan status commit goes to `TomBorglum/oidc`. Covered by Verification 18, 19.
+- Notes: —
+
+### Phase 9 — Documentation in workflows
 - Status: not started
 - Kind: docs
 - Deliverable: a reader of `TomBorglum/workflows` learns what the workflow requires, why the trust conditions are shaped as they are, and where the objects are provisioned, with no superseded runbook left to follow.
 - Complexity: standard
 - Agent: implement-standard
 - Gate: PR
-- Branch: docs/automated-oidc-provisioning-phase-8
+- Branch: docs/automated-oidc-provisioning-phase-9
 - PR: —
-- Scope: Rewrite `docs/docker-hub-publish.md` §"The AWS objects" and §"Restricting who can create tags", and `README.md`'s pinning table. §"Restricting who can create tags" states what `sub` does and does not bound: it keeps other contexts in the same repository away from the role, and where a ruleset restricts tag creation it also keeps a writer away from release authority, which a private repository on a free plan cannot do. Opens its pull request in `TomBorglum/workflows`; its plan status commit goes to `TomBorglum/oidc`. Covered by Verification 9, 10, 11, 12.
+- Scope: Rewrite `docs/docker-hub-publish.md` §"The AWS objects" and §"Restricting who can create tags", and `README.md`'s pinning table. §"The AWS objects" states the precondition Phase 8 added: the repositories a release pushes to must already exist at Docker Hub, named `<namespace>/<repository>-<directory>`, and the release refuses rather than creating them. §"Restricting who can create tags" states what `sub` does and does not bound: it keeps other contexts in the same repository away from the role, and where a ruleset restricts tag creation it also keeps a writer away from release authority, which a private repository on a free plan cannot do. Opens its pull request in `TomBorglum/workflows`; its plan status commit goes to `TomBorglum/oidc`. Covered by Verification 9, 10, 11, 12.
 - Notes: —
 
 ## Out of scope
@@ -903,7 +964,8 @@ base Phase 4 was cut from, because Phase 3 added `schema/target.json` and `bin/p
   that has no OIDC. A different grant is a different template.
 - Replacing the AWS hop. Docker Hub supports no OIDC for personal accounts; if that changes, the
   provider directory and the per-repository role both become unnecessary.
-- Changing `.github/workflows/docker-hub-publish.yml` or `schema/docker-hub-publish.json`.
+- Changing `schema/docker-hub-publish.json`, or anything in
+  `.github/workflows/docker-hub-publish.yml` beyond the existence gate of Phase 8.
 - The provenance `mode=max` concern for private callers, which `docs/docker-hub-publish.md` already
   records.
 - Migrating already-provisioned consumers. `bin/provision` is idempotent and converges an existing
